@@ -447,7 +447,7 @@ class EmbeddedAdbManager(
                             isConnecting = false,
                             isConnected = true,
                             shellConnected = true,
-                            activeHost = mgr.hostAddress ?: host,
+                            activeHost = mgr.hostAddress,
                             adbUid = uid,
                             manuallyDisconnected = false
                         )

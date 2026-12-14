@@ -93,7 +93,7 @@ object StorageProbeRunner {
             StorageCheckResult(
                 StorageCheckStep.DIRECTORY_LISTABLE,
                 listable,
-                if (listable) "Listed ${entries.size} entries." else "Listing failed: ${listError?.message}"
+                if (listError == null) "Listed ${entries.size} entries." else "Listing failed: ${listError.message}"
             )
         )
 

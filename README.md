@@ -84,7 +84,7 @@ Before marking any backend **Ready**, `bgminject` runs an end-to-end 8-step prob
 
 ### Prerequisites
 
-- JDK 17
+- JDK 21 (Temurin recommended; matches GitHub Actions CI)
 - Android SDK Platform 36 (`compileSdk = 36`, `minSdk = 24`, `targetSdk = 36`)
 - `.env` in repository root copied from `.env.example`:
 
