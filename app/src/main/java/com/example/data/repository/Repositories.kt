@@ -1,0 +1,472 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.example.core.model.AppBackendConfig
+import com.example.core.model.GameProcessState
+import com.example.core.model.Hero
+import com.example.core.model.InstallPhase
+import com.example.core.model.InstallProgressState
+import com.example.core.model.SafBackendStatus
+import com.example.core.model.Skin
+import com.example.core.model.StorageAccessState
+import com.example.core.model.StorageMode
+import com.example.data.local.BackupDao
+import com.example.data.local.BackupFileEntity
+import com.example.data.local.HistoryDao
+import com.example.data.local.InstallationHistoryEntity
+import com.example.data.local.InstalledSkinDao
+import com.example.data.local.InstalledSkinEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.remote.InstallationHistoryInsertDto
+import com.example.data.remote.SupabaseCatalogueService
+import com.example.data.storage.BackupAndInstallEngine
+import com.example.data.storage.ChecksumMismatchException
+import com.example.data.storage.ChecksumVerifier
+import com.example.data.storage.GameRunningException
+import com.example.data.storage.InstallFailureClassifier
+import com.example.data.storage.PackageDownloader
+import com.example.data.storage.StorageAccessHelper
+import com.example.data.storage.ZipPackageValidator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import java.io.File
+import java.io.IOException
+
+class CatalogueRepository(
+    private val service: SupabaseCatalogueService
+) {
+    fun isBackendConfigured(): Boolean = service.isConfigured()
+
+    suspend fun loadAppConfig(): AppBackendConfig = service.fetchAppConfig()
+
+    suspend fun loadHeroes(offset: Int = 0, limit: Int = 100): List<Hero> =
+        service.fetchPublishedHeroes(offset, limit)
+
+    suspend fun loadPublishedSkins(offset: Int = 0, limit: Int = 200): List<Skin> =
+        service.fetchPublishedSkins(offset, limit)
+
+    suspend fun loadSkinsForHero(heroId: String): List<Skin> =
+        service.fetchSkinsForHero(heroId)
+}
+
+class SkinInstallationRepository(
+    private val context: Context,
+    private val supabaseService: SupabaseCatalogueService,
+    private val storageAccessHelper: StorageAccessHelper,
+    private val packageDownloader: PackageDownloader,
+    private val backupAndInstallEngine: BackupAndInstallEngine,
+    private val preferencesRepository: PreferencesRepository,
+    private val installedSkinDao: InstalledSkinDao,
+    private val backupDao: BackupDao,
+    private val historyDao: HistoryDao
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val installMutex = Mutex()
+    private var activeJob: Job? = null
+    private var lastAttemptedSkin: Pair<Hero, Skin>? = null
+
+    private val _installState = MutableStateFlow(InstallProgressState())
+    val installState: StateFlow<InstallProgressState> = _installState.asStateFlow()
+
+    val installedSkinsFlow: Flow<List<InstalledSkinEntity>> = installedSkinDao.observeAll()
+    val backupsFlow: Flow<List<BackupFileEntity>> = backupDao.observeAllBackups()
+    val historyFlow: Flow<List<InstallationHistoryEntity>> = historyDao.observeAll()
+
+    fun startInjection(hero: Hero, skin: Skin) {
+        if (!installMutex.tryLock()) {
+            return
+        }
+        lastAttemptedSkin = hero to skin
+
+        activeJob = scope.launch {
+            var currentVersion = skin.activePackage?.version ?: "unknown"
+            val pkg = skin.activePackage
+            var currentPhase = InstallPhase.VERIFYING_PACKAGE
+            var lockedBackend: StorageMode? = null
+            var downloadedZipFile: File? = null
+            var gameFilesTouched = false
+
+            try {
+                // 1. Verify published, compatible package
+                _installState.value = InstallProgressState(
+                    skinId = skin.id,
+                    skinName = skin.name,
+                    heroName = hero.name,
+                    packageVersion = currentVersion,
+                    phase = InstallPhase.VERIFYING_PACKAGE,
+                    statusDetail = "Verifying package & storage access…"
+                )
+
+                if (pkg == null || !skin.isAvailableToInstall) {
+                    throw IOException("This skin does not currently have a published, compatible package.")
+                }
+                currentVersion = pkg.version
+                val cachedCandidate = packageDownloader.getFinalPackageFile(pkg.id, pkg.version)
+                if (cachedCandidate.exists() && cachedCandidate.length() > 0L) {
+                    downloadedZipFile = cachedCandidate
+                }
+
+                // Resolve and LOCK one verified concrete storage backend for the entire install.
+                val preferredMode = preferencesRepository.storageModeFlow.first()
+                val persistedUri = preferencesRepository.safTreeUriFlow.first()
+                val resolvedTarget = storageAccessHelper.requireTargetStorageLocked(preferredMode, persistedUri)
+                lockedBackend = resolvedTarget.concreteMode
+
+                _installState.value = _installState.value.copy(
+                    activeBackend = lockedBackend,
+                    statusDetail = "Locked ${lockedBackend.label} backend • Checking game process…"
+                )
+
+                // Safety check: block injection if com.mobiin.gp is running (or uncertain under Shizuku/ADB)
+                assertGameNotRunning(lockedBackend)
+
+                // Check Wi-Fi-only preference only if we don't already have a verified cached ZIP
+                val cachedAlreadyValid = downloadedZipFile?.let {
+                    it.exists() && ChecksumVerifier.verifySha256(it, pkg.sha256Checksum)
+                } == true
+
+                if (!cachedAlreadyValid && preferencesRepository.wifiOnlyDownloadsFlow.first() && !isOnUnmeteredOrWifi()) {
+                    throw IOException("Wi-Fi-only downloads are enabled in Settings. Connect to Wi-Fi or disable the setting.")
+                }
+
+                // 2. Obtain authorized signed download URL from Supabase
+                currentPhase = InstallPhase.AUTHORIZING_DOWNLOAD
+                _installState.value = _installState.value.copy(
+                    phase = InstallPhase.AUTHORIZING_DOWNLOAD,
+                    totalBytes = pkg.fileSize,
+                    statusDetail = "Requesting authorized package URL…"
+                )
+                val signedUrl = supabaseService.authorizePackageDownloadUrl(pkg)
+
+                // 3 & 4. Download ZIP with streaming progress & Range resume
+                currentPhase = InstallPhase.DOWNLOADING
+                _installState.value = _installState.value.copy(
+                    phase = InstallPhase.DOWNLOADING,
+                    statusDetail = "Downloading package v${pkg.version}…"
+                )
+                val zipFile = packageDownloader.downloadPackage(
+                    signedUrl = signedUrl,
+                    packageId = pkg.id,
+                    version = pkg.version,
+                    expectedSize = pkg.fileSize,
+                    expectedSha256 = pkg.sha256Checksum
+                ) { downloaded, total ->
+                    _installState.value = _installState.value.copy(
+                        phase = InstallPhase.DOWNLOADING,
+                        downloadedBytes = downloaded,
+                        totalBytes = if (total > 0L) total else pkg.fileSize,
+                        statusDetail = "Downloading (${formatBytes(downloaded)} / ${formatBytes(if (total > 0L) total else pkg.fileSize)})"
+                    )
+                }
+                downloadedZipFile = zipFile
+
+                // 5. Verify SHA-256 checksum
+                currentPhase = InstallPhase.VERIFYING_CHECKSUM
+                _installState.value = _installState.value.copy(
+                    phase = InstallPhase.VERIFYING_CHECKSUM,
+                    statusDetail = "Verifying SHA-256 integrity…"
+                )
+                if (!ChecksumVerifier.verifySha256(zipFile, pkg.sha256Checksum)) {
+                    zipFile.delete()
+                    downloadedZipFile = null
+                    throw ChecksumMismatchException("Package checksum verification failed. The corrupted file was deleted.")
+                }
+
+                // 6. Validate ZIP structure, path traversal, and optional UI/Audio/Art folders
+                currentPhase = InstallPhase.VALIDATING_ZIP
+                _installState.value = _installState.value.copy(
+                    phase = InstallPhase.VALIDATING_ZIP,
+                    statusDetail = "Inspecting ZIP entries and UI/Audio/Art directories…"
+                )
+                val validation = ZipPackageValidator.validate(zipFile)
+
+                // 7, 8, 9. Re-check game isn't running -> Backup originals -> Extract using LOCKED backend -> Verify
+                assertGameNotRunning(lockedBackend)
+                val autoBackup = preferencesRepository.autoBackupFlow.first()
+                currentPhase = InstallPhase.BACKING_UP
+                val report = backupAndInstallEngine.installValidatedPackage(
+                    zipFile = zipFile,
+                    validation = validation,
+                    targetStorage = resolvedTarget.storage,
+                    skinId = skin.id,
+                    heroId = hero.id,
+                    heroName = hero.name,
+                    skinName = skin.name,
+                    skinRarity = skin.rarity,
+                    skinArtworkUrl = skin.artworkUrl,
+                    packageId = pkg.id,
+                    packageVersion = pkg.version,
+                    autoBackup = autoBackup
+                ) { backingUp, currentFile, totalFiles, detail ->
+                    if (!backingUp) {
+                        gameFilesTouched = true
+                        currentPhase = InstallPhase.EXTRACTING
+                    } else {
+                        currentPhase = InstallPhase.BACKING_UP
+                    }
+                    _installState.value = _installState.value.copy(
+                        phase = if (backingUp) InstallPhase.BACKING_UP else InstallPhase.EXTRACTING,
+                        currentFileIndex = currentFile,
+                        totalFiles = totalFiles,
+                        detectedFolders = validation.detectedFolders,
+                        missingFolders = validation.missingFolders,
+                        statusDetail = detail
+                    )
+                }
+
+                // 10. Record verified success in history & sync to Supabase
+                recordHistory(
+                    heroId = hero.id,
+                    heroName = hero.name,
+                    skinId = skin.id,
+                    skinName = skin.name,
+                    packageId = pkg.id,
+                    packageVersion = pkg.version,
+                    result = "success",
+                    errorDetails = null
+                )
+
+                val missingNote = if (report.missingFolders.isNotEmpty()) {
+                    " (note: package omits ${report.missingFolders.joinToString(", ")})"
+                } else ""
+
+                _installState.value = _installState.value.copy(
+                    phase = InstallPhase.COMPLETED,
+                    currentFileIndex = report.fileCount,
+                    totalFiles = report.fileCount,
+                    detectedFolders = report.detectedFolders,
+                    missingFolders = report.missingFolders,
+                    failureDiagnostics = null,
+                    errorMessage = null,
+                    statusDetail = "Verified ${report.fileCount} asset files installed via ${lockedBackend.label}$missingNote."
+                )
+            } catch (ce: CancellationException) {
+                recordHistory(
+                    heroId = hero.id,
+                    heroName = hero.name,
+                    skinId = skin.id,
+                    skinName = skin.name,
+                    packageId = pkg?.id,
+                    packageVersion = currentVersion,
+                    result = "cancelled",
+                    errorDetails = "Cancelled by user"
+                )
+                _installState.value = _installState.value.copy(
+                    phase = InstallPhase.CANCELLED,
+                    statusDetail = "Installation cancelled safely.",
+                    errorMessage = null,
+                    failureDiagnostics = null
+                )
+            } catch (t: Throwable) {
+                val msg = t.message ?: "Installation failed unexpectedly."
+                val zipPreserved = downloadedZipFile?.exists() == true && downloadedZipFile.length() > 0L
+                val diagnostics = InstallFailureClassifier.classify(
+                    throwable = t,
+                    failedPhase = currentPhase,
+                    activeBackend = lockedBackend,
+                    zipPreservedInCache = zipPreserved,
+                    gameFilesWereTouched = gameFilesTouched
+                )
+                recordHistory(
+                    heroId = hero.id,
+                    heroName = hero.name,
+                    skinId = skin.id,
+                    skinName = skin.name,
+                    packageId = pkg?.id,
+                    packageVersion = currentVersion,
+                    result = "failed",
+                    errorDetails = "${diagnostics.title}: $msg"
+                )
+                _installState.value = _installState.value.copy(
+                    phase = InstallPhase.FAILED,
+                    statusDetail = diagnostics.title,
+                    errorMessage = msg,
+                    failureDiagnostics = diagnostics
+                )
+            } finally {
+                activeJob = null
+                if (installMutex.isLocked) {
+                    installMutex.unlock()
+                }
+            }
+        }
+    }
+
+    fun cancelActiveInstall() {
+        packageDownloader.cancelActiveDownload()
+        activeJob?.cancel()
+    }
+
+    fun retryLastInstall() {
+        val last = lastAttemptedSkin ?: return
+        startInjection(last.first, last.second)
+    }
+
+    fun resetInstallState() {
+        if (!_installState.value.isRunning) {
+            _installState.value = InstallProgressState()
+        }
+    }
+
+    suspend fun restoreSkin(skin: InstalledSkinEntity): Result<Int> {
+        if (!installMutex.tryLock()) {
+            return Result.failure(IllegalStateException("Another installation or restore operation is already running."))
+        }
+        return try {
+            val storageMode = preferencesRepository.storageModeFlow.first()
+            val persistedUri = preferencesRepository.safTreeUriFlow.first()
+            val resolved = storageAccessHelper.requireTargetStorageLocked(storageMode, persistedUri)
+            assertGameNotRunning(resolved.concreteMode)
+
+            val restoredCount = backupAndInstallEngine.restoreSkin(skin.skinId, resolved.storage)
+            recordHistory(
+                heroId = skin.heroId,
+                heroName = skin.heroName,
+                skinId = skin.skinId,
+                skinName = skin.skinName,
+                packageId = skin.packageId,
+                packageVersion = skin.packageVersion,
+                result = "restored",
+                errorDetails = null
+            )
+            Result.success(restoredCount)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            installMutex.unlock()
+        }
+    }
+
+    suspend fun restoreAllBackups(): Result<Int> {
+        if (!installMutex.tryLock()) {
+            return Result.failure(IllegalStateException("Another operation is currently in progress."))
+        }
+        return try {
+            val storageMode = preferencesRepository.storageModeFlow.first()
+            val persistedUri = preferencesRepository.safTreeUriFlow.first()
+            val resolved = storageAccessHelper.requireTargetStorageLocked(storageMode, persistedUri)
+            assertGameNotRunning(resolved.concreteMode)
+            val restoredCount = backupAndInstallEngine.restoreAllBackups(resolved.storage)
+            Result.success(restoredCount)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            installMutex.unlock()
+        }
+    }
+
+    suspend fun clearDownloadCache(): Long = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        packageDownloader.clearDownloadsCache()
+    }
+
+    suspend fun getCacheSizeBytes(): Long = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        packageDownloader.calculateCacheSizeBytes()
+    }
+
+    suspend fun getBackupSizeBytes(): Long = backupAndInstallEngine.calculateTotalBackupBytes()
+
+    suspend fun resolveStorageState(): StorageAccessState = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val mode = preferencesRepository.storageModeFlow.first()
+        val uri = preferencesRepository.safTreeUriFlow.first()
+        storageAccessHelper.resolveStorageAccess(mode, uri)
+    }
+
+    suspend fun evaluateSafBackend(): SafBackendStatus = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val uri = preferencesRepository.safTreeUriFlow.first()
+        storageAccessHelper.evaluateSafStatus(uri)
+    }
+
+    private fun assertGameNotRunning(concreteMode: StorageMode) {
+        val check = storageAccessHelper.checkGameRunning(concreteMode)
+        when (check.state) {
+            GameProcessState.RUNNING -> {
+                throw GameRunningException(
+                    "Target game (${AppBackendConfig.TARGET_GAME_PACKAGE}) is currently running. Close the game completely before modifying skin assets."
+                )
+            }
+            GameProcessState.UNCERTAIN -> {
+                if (concreteMode == StorageMode.SHIZUKU || concreteMode == StorageMode.LOCAL_ADB) {
+                    throw GameRunningException(
+                        "Cannot verify whether ${AppBackendConfig.TARGET_GAME_PACKAGE} is closed (${check.detail}). Close the game completely and try again."
+                    )
+                }
+            }
+            GameProcessState.NOT_RUNNING -> Unit
+        }
+    }
+
+    private suspend fun recordHistory(
+        heroId: String,
+        heroName: String,
+        skinId: String,
+        skinName: String,
+        packageId: String?,
+        packageVersion: String,
+        result: String,
+        errorDetails: String?
+    ) {
+        val localId = historyDao.insert(
+            InstallationHistoryEntity(
+                heroId = heroId,
+                heroName = heroName,
+                skinId = skinId,
+                skinName = skinName,
+                packageId = packageId,
+                packageVersion = packageVersion,
+                installedAtMillis = System.currentTimeMillis(),
+                result = result,
+                errorDetails = errorDetails,
+                syncedToSupabase = false
+            )
+        )
+        runCatching {
+            val deviceId = preferencesRepository.getOrCreateDeviceId()
+            val remoteId = supabaseService.recordInstallationHistory(
+                deviceId = deviceId,
+                payload = InstallationHistoryInsertDto(
+                    deviceId = deviceId,
+                    heroId = heroId,
+                    skinId = skinId,
+                    packageId = packageId,
+                    packageVersion = packageVersion,
+                    result = result,
+                    errorDetails = errorDetails
+                )
+            )
+            if (remoteId != null) {
+                historyDao.markSynced(localId, remoteId)
+            }
+        }
+    }
+
+    private fun isOnUnmeteredOrWifi(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 B"
+        val kb = bytes / 1024.0
+        val mb = kb / 1024.0
+        return when {
+            mb >= 1.0 -> String.format("%.1f MB", mb)
+            kb >= 1.0 -> String.format("%.0f KB", kb)
+            else -> "$bytes B"
+        }
+    }
+}

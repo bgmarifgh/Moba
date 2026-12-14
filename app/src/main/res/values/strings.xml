@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">bgminject</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_heroes">Heroes</string>
+    <string name="nav_my_skins">My Skins</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+
+    <string name="search_heroes_placeholder">Search heroes…</string>
+    <string name="action_inject">INJECT</string>
+    <string name="action_restore">Restore Original</string>
+    <string name="action_remove_skin">Remove Skin</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_grant_storage">Grant Folder Access</string>
+    <string name="action_refresh">Refresh Catalogue</string>
+
+    <string name="supabase_missing_title">Supabase Configuration Required</string>
+    <string name="supabase_missing_body">Set SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets to load published heroes, skins, and signed packages from your backend.</string>
+
+    <string name="storage_permission_title">Game Asset Folder Access</string>
+    <string name="storage_permission_explanation">Android 10+ protects /Android/data/com.mobiin.gp/files/dragon2017/assets/. Grant persistent folder access via the system file picker so bgminject can safely back up and replace skin files without root or manual ZIP tools.</string>
+
+    <string name="disclaimer_cosmetic">Local cosmetic asset replacement only. No gameplay modifications, memory edits, or online advantages. Always comply with your game publisher terms.</string>
+</resources>

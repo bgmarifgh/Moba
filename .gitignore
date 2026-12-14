@@ -1,0 +1,47 @@
+# Gradle & Kotlin caches
+*.iml
+.gradle/
+.kotlin/
+build/
+app/build/
+.build-outputs/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local IDE files
+.idea/caches/
+.idea/libraries/
+.idea/modules.xml
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+.DS_Store
+
+# Environment, local SDK paths & secrets
+local.properties
+/local.properties
+.env
+.env.*
+!.env.example
+
+# Built binaries & private signing keystores
+*.apk
+*.ap_
+*.aab
+*.dex
+*.jks
+*.keystore
+*.p12
+*.pem
+debug.keystore
+!debug.keystore.base64
+
+# Preserve Gradle Wrapper essentials
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+!gradlew
+!gradlew.bat
+
+# AI Studio / emulator transient artifacts
+.android-preview/
