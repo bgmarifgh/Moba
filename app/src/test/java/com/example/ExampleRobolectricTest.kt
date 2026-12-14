@@ -122,5 +122,60 @@ class ExampleRobolectricTest {
             assertEquals(StorageDiagnosticErrorCode.SAF_PERMISSION_REQUIRED, e.errorCode)
         }
     }
+
+    @Test
+    @Config(sdk = [34])
+    fun `shizuku UserService satisfies Context and zero-arg constructors, AIDL Stub, and diagnostics`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = com.example.data.shizuku.ShizukuManager(context)
+
+        // Exact UserService contract validation must pass with null failure
+        val contractResult = manager.validateUserServiceContract()
+        assertEquals(null, contractResult)
+
+        // Both () and (Context) constructors must instantiate cleanly
+        val noArgService = com.example.data.shizuku.ShizukuFileUserService()
+        val ctxService = com.example.data.shizuku.ShizukuFileUserService(context)
+        assertTrue(android.os.IBinder::class.java.isInstance(noArgService))
+        assertTrue(com.example.shizuku.IShizukuFileService::class.java.isInstance(ctxService))
+        assertEquals(
+            com.example.shizuku.IShizukuFileService.DESCRIPTOR,
+            noArgService.asBinder().interfaceDescriptor
+        )
+
+        // Contract failure categories must classify missing class and non-IBinder class accurately
+        assertEquals(
+            com.example.core.model.ShizukuFailureCategory.CLASS_NOT_FOUND,
+            manager.validateUserServiceContract("com.example.does.NotExistService")?.first
+        )
+        assertEquals(
+            com.example.core.model.ShizukuFailureCategory.AIDL_IBINDER_MISMATCH,
+            manager.validateUserServiceContract(String::class.java.name)?.first
+        )
+
+        // Bind throwable classification covers all required categories
+        assertEquals(
+            com.example.core.model.ShizukuFailureCategory.PERMISSION_DENIED,
+            manager.classifyBindThrowable(SecurityException("denied")).first
+        )
+        assertEquals(
+            com.example.core.model.ShizukuFailureCategory.BINDER_UNAVAILABLE,
+            manager.classifyBindThrowable(IllegalStateException("binder haven't been received")).first
+        )
+        assertEquals(
+            com.example.core.model.ShizukuFailureCategory.CONSTRUCTOR_EXCEPTION,
+            manager.classifyBindThrowable(NoSuchMethodException("<init>")).first
+        )
+        assertEquals(
+            com.example.core.model.ShizukuFailureCategory.BINDER_DISCONNECTED,
+            manager.classifyBindThrowable(android.os.DeadObjectException("dead")).first
+        )
+        assertEquals(
+            com.example.core.model.ShizukuFailureCategory.USERSERVICE_LAUNCH_FAILURE,
+            manager.classifyBindThrowable(RuntimeException("spawn failed")).first
+        )
+
+        manager.release()
+    }
 }
 

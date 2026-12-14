@@ -1,7 +1,10 @@
 package com.example.data.shizuku
 
+import android.content.Context
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.util.Log
 import androidx.annotation.Keep
 import com.example.shizuku.IShizukuFileService
 import java.io.File
@@ -13,10 +16,25 @@ class ShizukuFileUserService internal constructor(
 ) : IShizukuFileService.Stub() {
 
     /**
-     * Public zero-argument constructor required by Shizuku's UserService loader.
+     * Public zero-argument constructor for Shizuku UserService loader fallback.
      */
     @Keep
     constructor() : this(ShizukuSafeFileEngine(File(DEFAULT_TARGET_ASSETS_DIR)))
+
+    /**
+     * Public Context constructor preferred by Shizuku v13+ UserService loader.
+     */
+    @Keep
+    constructor(@Suppress("UNUSED_PARAMETER") context: Context) : this()
+
+    init {
+        runCatching {
+            Log.i(
+                "ShizukuFileUserService",
+                "UserService initialized uid=${Process.myUid()} pid=${Process.myPid()}"
+            )
+        }
+    }
 
     companion object {
         const val DEFAULT_TARGET_ASSETS_DIR = ShizukuSafeFileEngine.DEFAULT_TARGET_ASSETS_DIR
@@ -38,7 +56,7 @@ class ShizukuFileUserService internal constructor(
     }
 
     override fun destroy() {
-        engine.shutdown()
+        runCatching { engine.shutdown() }
         exitProcess(0)
     }
 

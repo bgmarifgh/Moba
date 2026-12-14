@@ -121,8 +121,16 @@ fun ShizukuSettingsCard(
                 ShizukuStatusRow(
                     label = "UserService connected",
                     ok = status.userServiceConnected,
-                    okText = if (status.serviceUid == 0) "Connected (Root)" else "Connected (Shell)",
-                    failText = if (status.isConnecting) "Connecting…" else "Disconnected"
+                    okText = when (status.serviceUid) {
+                        0 -> "Connected (Root UID 0)"
+                        2000 -> "Connected (Shell UID 2000)"
+                        else -> "Connected (UID ${status.serviceUid})"
+                    },
+                    failText = when {
+                        status.isConnecting -> "Connecting…"
+                        status.failureCategory != null -> status.failureCategory.label
+                        else -> "Disconnected"
+                    }
                 )
                 ShizukuStatusRow(
                     label = "Game directory accessible",
@@ -151,14 +159,22 @@ fun ShizukuSettingsCard(
             }
 
             Text(
-                text = status.diagnosticMessage +
+                text = buildString {
+                    status.failureCategory?.let { cat ->
+                        if (!status.userServiceConnected) {
+                            append("[${cat.label}] ")
+                        }
+                    }
+                    append(status.diagnosticMessage)
+                    if (status.shizukuServerVersion > 0 && !status.userServiceConnected) {
+                        append("\nShizuku server API: v${status.shizukuServerVersion}")
+                    }
                     if (status.userServiceConnected && status.availableTargetBytes > 0L) {
-                        "\nTarget volume free: ${formatFileSize(status.availableTargetBytes)}"
-                    } else {
-                        ""
-                    },
+                        append("\nTarget volume free: ${formatFileSize(status.availableTargetBytes)}")
+                    }
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = TextSilver
+                color = if (!status.userServiceConnected && status.failureCategory != null) AmberWarning else TextSilver
             )
 
             Row(

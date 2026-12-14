@@ -201,6 +201,17 @@ data class StorageDiagnosticReport(
         steps.firstOrNull { it.step == step }?.passed == true
 }
 
+enum class ShizukuFailureCategory(val label: String) {
+    BINDER_UNAVAILABLE("Shizuku binder unavailable"),
+    PERMISSION_DENIED("Permission denied"),
+    USERSERVICE_LAUNCH_FAILURE("UserService launch failure"),
+    CLASS_NOT_FOUND("Class not found"),
+    AIDL_IBINDER_MISMATCH("AIDL/IBinder mismatch"),
+    CONSTRUCTOR_EXCEPTION("Constructor exception"),
+    BINDER_DISCONNECTED("Binder disconnected"),
+    CONNECTION_TIMEOUT("Connection timeout")
+}
+
 data class ShizukuStatus(
     val shizukuInstalled: Boolean = false,
     val shizukuRunning: Boolean = false,
@@ -214,9 +225,11 @@ data class ShizukuStatus(
     val deleteTestPassed: Boolean = false,
     val availableTargetBytes: Long = 0L,
     val serviceUid: Int = -1,
+    val shizukuServerVersion: Int = -1,
     val isConnecting: Boolean = false,
     val manuallyDisconnected: Boolean = false,
     val lastErrorCode: StorageDiagnosticErrorCode? = null,
+    val failureCategory: ShizukuFailureCategory? = null,
     val diagnosticReport: StorageDiagnosticReport? = null,
     val diagnosticMessage: String = "Checking Shizuku status…"
 ) {

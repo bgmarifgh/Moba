@@ -242,7 +242,9 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     fun recheckShizukuAccess() {
         viewModelScope.launch {
             val status = if (shizukuManager.isServiceConnected()) {
-                shizukuManager.refreshAccessProbe()
+                withContext(Dispatchers.IO) {
+                    shizukuManager.refreshAccessProbe()
+                }
             } else {
                 shizukuManager.connectAndVerify()
             }

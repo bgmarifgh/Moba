@@ -21,11 +21,26 @@
 #-renamesourcefileattribute SourceFile
 
 # Shizuku UserService and AIDL keep rules
--keep class com.example.data.shizuku.ShizukuFileUserService {
-    public <init>(...);
+-keep public class com.example.data.shizuku.ShizukuFileUserService {
+    public <init>();
+    public <init>(android.content.Context);
+    public *;
 }
+-keep class com.example.data.shizuku.ShizukuSafeFileEngine { *; }
+-keep class com.example.data.shizuku.ShizukuSafeFileEngine$* { *; }
 -keep class com.example.shizuku.** { *; }
+-keep interface * extends android.os.IInterface {
+    <methods>;
+}
+-keep class * extends android.os.Binder {
+    public <init>();
+    public <init>(android.content.Context);
+    *;
+}
 -keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+-dontwarn moe.shizuku.**
 
 # Local ADB (libadb-android) & Conscrypt TLS keep rules
 -keep class io.github.muntashirakon.adb.** { *; }
