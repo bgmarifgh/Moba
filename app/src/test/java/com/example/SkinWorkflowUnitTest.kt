@@ -432,4 +432,37 @@ class SkinWorkflowUnitTest {
         val parsedErr = json.decodeFromString<com.example.data.remote.SignedDownloadResponseDto>(errJson)
         assertEquals("This package is not published (status: draft).", parsedErr.error)
     }
+
+    @Test
+    fun `supabase config normalizes quotes, rejects placeholders, and never exposes key in logs`() {
+        val placeholderDiag = com.example.data.remote.SupabaseConfig.evaluateValues(
+            "https://your-project-ref.supabase.co",
+            "your-supabase-anon-key"
+        )
+        assertFalse(placeholderDiag.isConfigured)
+        assertTrue(placeholderDiag.urlIsPlaceholder)
+        assertTrue(placeholderDiag.anonKeyIsPlaceholder)
+
+        val emptyDiag = com.example.data.remote.SupabaseConfig.evaluateValues(" ", "")
+        assertFalse(emptyDiag.isConfigured)
+        assertFalse(emptyDiag.urlPresent)
+        assertFalse(emptyDiag.anonKeyPresent)
+
+        val secretKey = "sb_publishable_fake_unit_test_secret_value_12345"
+        val validDiag = com.example.data.remote.SupabaseConfig.evaluateValues(
+            " \"https://demo-project.supabase.co/\" ",
+            "'$secretKey'"
+        )
+        assertTrue(validDiag.isConfigured)
+        assertTrue(validDiag.urlValid)
+        assertTrue(validDiag.anonKeyValid)
+        assertEquals("https://demo-project.supabase.co", validDiag.url)
+        assertEquals(secretKey, validDiag.anonKey)
+
+        val logSummary = validDiag.safeLogSummary()
+        assertFalse(logSummary.contains(secretKey))
+        assertFalse(logSummary.contains("demo-project"))
+        assertTrue(logSummary.contains("isConfigured=true"))
+        assertTrue(logSummary.contains("length=${secretKey.length}"))
+    }
 }

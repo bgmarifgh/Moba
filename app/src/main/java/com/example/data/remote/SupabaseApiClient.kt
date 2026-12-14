@@ -50,9 +50,10 @@ class SupabaseApiClient(
     override fun isConfigured(): Boolean = SupabaseConfig.isConfigured
 
     private fun requireConfigured() {
+        SupabaseConfig.logDiagnosticsOnce()
         if (!SupabaseConfig.isConfigured) {
             throw SupabaseNotConfiguredException(
-                "Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets."
+                "Supabase BuildConfig is not configured (${SupabaseConfig.safeDiagnosticSummary()}). Rebuild with valid SUPABASE_URL and SUPABASE_ANON_KEY."
             )
         }
     }
@@ -70,6 +71,7 @@ class SupabaseApiClient(
     }
 
     override suspend fun fetchAppConfig(): AppBackendConfig = withContext(Dispatchers.IO) {
+        SupabaseConfig.logDiagnosticsOnce()
         if (!SupabaseConfig.isConfigured) {
             return@withContext AppBackendConfig(isConfigured = false)
         }

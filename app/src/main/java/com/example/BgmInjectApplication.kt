@@ -9,6 +9,7 @@ import com.example.data.adb.EmbeddedAdbManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.SupabaseApiClient
+import com.example.data.remote.SupabaseConfig
 import com.example.data.repository.CatalogueRepository
 import com.example.data.repository.SkinInstallationRepository
 import com.example.data.shizuku.ShizukuManager
@@ -61,6 +62,11 @@ class AppContainer(application: Application) {
 class BgmInjectApplication : Application(), ImageLoaderFactory {
 
     val container: AppContainer by lazy { AppContainer(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        SupabaseConfig.logDiagnosticsOnce()
+    }
 
     override fun newImageLoader(): ImageLoader {
         // Bounded memory & disk caching for smooth performance on lower-end Android devices

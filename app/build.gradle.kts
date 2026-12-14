@@ -21,6 +21,94 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    fun sanitizeConfigValue(raw: String?): String {
+      var cleaned = raw?.trim().orEmpty()
+      if (
+          cleaned.length >= 2 &&
+              ((cleaned.startsWith("\"") && cleaned.endsWith("\"")) ||
+                  (cleaned.startsWith("'") && cleaned.endsWith("'")))
+      ) {
+        cleaned = cleaned.substring(1, cleaned.length - 1).trim()
+      }
+      return cleaned
+    }
+
+    fun parseEnvContent(text: String?): Map<String, String> {
+      if (text.isNullOrBlank()) return emptyMap()
+      val map = linkedMapOf<String, String>()
+      text.lineSequence().forEach { rawLine ->
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("#")) return@forEach
+        val normalized = if (line.startsWith("export ")) line.removePrefix("export ").trim() else line
+        val eqIndex = normalized.indexOf('=')
+        if (eqIndex <= 0) return@forEach
+        val key = normalized.substring(0, eqIndex).trim()
+        val value = sanitizeConfigValue(normalized.substring(eqIndex + 1))
+        if (key.isNotEmpty()) {
+          map[key] = value
+        }
+      }
+      return map
+    }
+
+    fun isPlaceholderSupabase(key: String, value: String): Boolean {
+      if (value.isBlank()) return true
+      return when (key) {
+        "SUPABASE_URL" -> value.contains("your-project-ref", ignoreCase = true)
+        "SUPABASE_ANON_KEY" -> value.contains("your-supabase-anon-key", ignoreCase = true)
+        else -> false
+      }
+    }
+
+    fun escapeBuildConfigLiteral(value: String): String =
+        value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "")
+
+    val dotEnvMap =
+        parseEnvContent(
+            providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
+        )
+    val exampleEnvMap =
+        parseEnvContent(
+            providers
+                .fileContents(rootProject.layout.projectDirectory.file(".env.example"))
+                .asText
+                .orNull
+        )
+
+    fun resolveSupabaseConfig(key: String): Pair<String, String> {
+      val envVal = sanitizeConfigValue(providers.environmentVariable(key).orNull)
+      val dotEnvVal = sanitizeConfigValue(dotEnvMap[key])
+      val exampleVal = sanitizeConfigValue(exampleEnvMap[key])
+      return when {
+        envVal.isNotBlank() && !isPlaceholderSupabase(key, envVal) -> envVal to "env"
+        dotEnvVal.isNotBlank() && !isPlaceholderSupabase(key, dotEnvVal) -> dotEnvVal to ".env"
+        envVal.isNotBlank() -> envVal to "env-placeholder"
+        dotEnvVal.isNotBlank() -> dotEnvVal to ".env-placeholder"
+        exampleVal.isNotBlank() -> exampleVal to ".env.example"
+        else -> "" to "missing"
+      }
+    }
+
+    val (resolvedSupabaseUrl, urlSource) = resolveSupabaseConfig("SUPABASE_URL")
+    val (resolvedSupabaseAnonKey, anonSource) = resolveSupabaseConfig("SUPABASE_ANON_KEY")
+
+    logger.lifecycle(
+        "[bgminject] Supabase BuildConfig: " +
+            "SUPABASE_URL(present=${resolvedSupabaseUrl.isNotBlank()}, validHttps=${resolvedSupabaseUrl.startsWith("https://")}, placeholder=${isPlaceholderSupabase("SUPABASE_URL", resolvedSupabaseUrl)}, source=$urlSource) | " +
+            "SUPABASE_ANON_KEY(present=${resolvedSupabaseAnonKey.isNotBlank()}, length=${resolvedSupabaseAnonKey.length}, placeholder=${isPlaceholderSupabase("SUPABASE_ANON_KEY", resolvedSupabaseAnonKey)}, source=$anonSource)"
+    )
+
+    buildConfigField(
+        "String",
+        "SUPABASE_URL",
+        "\"${escapeBuildConfigLiteral(resolvedSupabaseUrl)}\"",
+    )
+    buildConfigField(
+        "String",
+        "SUPABASE_ANON_KEY",
+        "\"${escapeBuildConfigLiteral(resolvedSupabaseAnonKey)}\"",
+    )
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -78,6 +166,8 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("SUPABASE_URL")
+  ignoreList.add("SUPABASE_ANON_KEY")
 }
 
 // googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

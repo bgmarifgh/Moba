@@ -403,7 +403,7 @@ fun HomeScreen(
                     EmptyStatePanel(
                         icon = Icons.Rounded.CloudOff,
                         title = "Supabase Configuration Required",
-                        message = "Configure SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets to load published heroes, skins, and signed packages from your backend.",
+                        message = "This APK build is missing valid BuildConfig credentials for SUPABASE_URL or SUPABASE_ANON_KEY. Rebuild with valid GitHub Actions secrets or .env values.",
                         actionLabel = "Retry Connection",
                         onActionClick = onRefresh
                     )

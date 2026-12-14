@@ -186,7 +186,7 @@ fun HeroesScreen(
                 EmptyStatePanel(
                     icon = Icons.Rounded.CloudOff,
                     title = "Supabase Not Configured",
-                    message = "Configure SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets to fetch your live hero catalogue.",
+                    message = "This APK build is missing valid BuildConfig credentials for SUPABASE_URL or SUPABASE_ANON_KEY. Rebuild with valid GitHub Actions secrets or .env values.",
                     actionLabel = "Retry",
                     onActionClick = onRefresh
                 )
