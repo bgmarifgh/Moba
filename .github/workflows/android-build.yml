@@ -45,8 +45,41 @@ jobs:
             echo "GitHub Secrets SUPABASE_URL / SUPABASE_ANON_KEY not set; using .env.example placeholders for compilation verification."
           fi
 
-      - name: Run unit tests, Android Lint, and Debug APK build
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace --no-daemon
+      - name: Configure AGP standard debug signing when debug.keystore is absent
+        id: debug_signing
+        run: |
+          if [ -f "debug.keystore" ]; then
+            echo "use_std_debug=false" >> "$GITHUB_OUTPUT"
+            echo "Using existing root debug.keystore."
+          else
+            cat <<'EOF' > "${{ runner.temp }}/standard-debug-signing.init.gradle"
+          allprojects { proj ->
+              proj.plugins.withId("com.android.application") {
+                  def ac = proj.extensions.findByName("androidComponents")
+                  if (ac != null) {
+                      ac.finalizeDsl { ext ->
+                          def stdDebug = ext.signingConfigs.findByName("debug")
+                          def dbg = ext.buildTypes.findByName("debug")
+                          if (dbg != null && stdDebug != null) {
+                              dbg.signingConfig = stdDebug
+                              println("CI: debug.keystore absent; using AGP standard auto-generated debug signingConfig (${stdDebug.storeFile})")
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+            echo "use_std_debug=true" >> "$GITHUB_OUTPUT"
+            echo "No root debug.keystore found; using AGP standard auto-generated debug signingConfig."
+          fi
+
+      - name: Validate signing, run unit tests, Android Lint, and build Debug APK
+        run: |
+          if [ "${{ steps.debug_signing.outputs.use_std_debug }}" = "true" ]; then
+            ./gradlew --init-script "${{ runner.temp }}/standard-debug-signing.init.gradle" :app:validateSigningDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace --no-daemon
+          else
+            ./gradlew :app:validateSigningDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace --no-daemon
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
