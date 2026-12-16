@@ -15,11 +15,11 @@
     <string name="action_grant_storage">Grant Folder Access</string>
     <string name="action_refresh">Refresh Catalogue</string>
 
-    <string name="supabase_missing_title">Supabase Configuration Required</string>
-    <string name="supabase_missing_body">This APK build is missing valid BuildConfig credentials for SUPABASE_URL or SUPABASE_ANON_KEY. Rebuild with valid GitHub Actions secrets or .env values.</string>
+    <string name="catalogue_unavailable_title">Catalogue Service Unavailable</string>
+    <string name="catalogue_unavailable_body">Skin catalogue configuration is missing in this build.</string>
 
-    <string name="storage_permission_title">Game Asset Folder Access</string>
-    <string name="storage_permission_explanation">Android 10+ protects /Android/data/com.mobiin.gp/files/dragon2017/assets/. Grant persistent folder access via the system file picker so bgminject can safely back up and replace skin files without root or manual ZIP tools.</string>
+    <string name="storage_permission_title">Game Asset Destination Access</string>
+    <string name="storage_permission_explanation">Authorize access so bgminject can safely back up original Mobile Legends: Bang Bang assets and install skin packages without damaging unrelated game files.</string>
 
-    <string name="disclaimer_cosmetic">Local cosmetic asset replacement only. No gameplay modifications, memory edits, or online advantages. Always comply with your game publisher terms.</string>
+    <string name="disclaimer_cosmetic">Local cosmetic asset replacement only for Mobile Legends: Bang Bang. No gameplay modifications, memory edits, or online advantages.</string>
 </resources>

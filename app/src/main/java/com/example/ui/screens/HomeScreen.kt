@@ -59,11 +59,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.core.model.GameTarget
 import com.example.core.model.Hero
 import com.example.core.model.HeroRole
 import com.example.core.model.PromoBanner
 import com.example.core.model.Skin
 import com.example.core.model.StorageAccessState
+import com.example.core.model.StorageMode
 import com.example.ui.CatalogueStatus
 import com.example.ui.CatalogueUiState
 import com.example.ui.components.EmptyStatePanel
@@ -89,6 +91,7 @@ import com.example.ui.theme.TextSilver
 fun HomeScreen(
     catalogueState: CatalogueUiState,
     storageState: StorageAccessState,
+    selectedGameTarget: GameTarget = GameTarget.MOBA,
     installedSkinIds: Set<String>,
     onRefresh: () -> Unit,
     onRoleSelected: (HeroRole) -> Unit,
@@ -156,7 +159,7 @@ fun HomeScreen(
                                 color = TextPureWhite
                             )
                             Text(
-                                text = "Verified Cosmetic Asset Vault",
+                                text = "Mobile Legends Skin Vault • ${selectedGameTarget.shortLabel}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSilver
                             )
@@ -209,15 +212,13 @@ fun HomeScreen(
                                 text = when (storageState) {
                                     is StorageAccessState.Granted -> {
                                         val modeLabel = (storageState.resolvedConcreteMode ?: storageState.activeMode).label
-                                        "Assets Ready • $modeLabel"
+                                        "${selectedGameTarget.shortLabel} Ready • $modeLabel"
                                     }
                                     is StorageAccessState.NeedsPermission -> when (storageState.activeMode) {
-                                        com.example.core.model.StorageMode.SHIZUKU ->
+                                        StorageMode.SHIZUKU ->
                                             "Tap to authorize or connect Shizuku"
-                                        com.example.core.model.StorageMode.LOCAL_ADB ->
-                                            "Tap to pair or connect Local ADB"
-                                        com.example.core.model.StorageMode.SAF ->
-                                            "Tap to grant SAF game folder access"
+                                        StorageMode.SAF ->
+                                            "Tap to grant game folder access"
                                     }
                                     is StorageAccessState.Error -> storageState.message
                                 },
@@ -239,7 +240,7 @@ fun HomeScreen(
             }
         }
 
-        // Maintenance Banner from Backend
+        // Maintenance Banner
         if (catalogueState.appConfig.maintenanceEnabled) {
             item {
                 GlassCard(accentGlow = true) {
@@ -254,7 +255,7 @@ fun HomeScreen(
                         )
                         Column {
                             Text(
-                                text = "Backend Maintenance Notice",
+                                text = "Catalogue Maintenance Notice",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = TextPureWhite
                             )
@@ -367,7 +368,7 @@ fun HomeScreen(
             }
         }
 
-        // Backend Promotional Banners (only rendered when supplied by Supabase app_settings)
+        // Promotional Banners
         if (catalogueState.appConfig.banners.isNotEmpty()) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -402,8 +403,8 @@ fun HomeScreen(
                 item {
                     EmptyStatePanel(
                         icon = Icons.Rounded.CloudOff,
-                        title = "Supabase Configuration Required",
-                        message = "This APK build is missing valid BuildConfig credentials for SUPABASE_URL or SUPABASE_ANON_KEY. Rebuild with valid GitHub Actions secrets or .env values.",
+                        title = "Catalogue Unavailable",
+                        message = "The hero and skin catalogue is currently offline. Check your connection or try refreshing again.",
                         actionLabel = "Retry Connection",
                         onActionClick = onRefresh
                     )
@@ -414,7 +415,7 @@ fun HomeScreen(
                 item {
                     EmptyStatePanel(
                         icon = Icons.Rounded.CloudOff,
-                        title = "Unable to Reach Backend",
+                        title = "Catalogue Unavailable",
                         message = status.message,
                         actionLabel = "Retry",
                         onActionClick = onRefresh
@@ -430,7 +431,7 @@ fun HomeScreen(
                         EmptyStatePanel(
                             icon = Icons.Rounded.AutoAwesome,
                             title = "No Published Catalogue Yet",
-                            message = "Your Supabase backend is connected, but no published heroes or skins were returned. Publish heroes and skins in your admin panel to see them here.",
+                            message = "No published heroes or skins are available right now.",
                             actionLabel = "Refresh",
                             onActionClick = onRefresh
                         )
@@ -443,7 +444,7 @@ fun HomeScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionHeader(
                                 title = "Featured Skins",
-                                subtitle = "Curated drops from your backend"
+                                subtitle = "Featured skin packages"
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(catalogueState.featuredSkins, key = { it.id }) { skin ->

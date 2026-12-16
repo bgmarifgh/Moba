@@ -6,10 +6,12 @@ import android.os.StatFs
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import com.example.core.model.GameTarget
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -25,24 +27,38 @@ data class TargetAccessProbeResult(
     val deleteVerified: Boolean = false,
     val availableBytes: Long,
     val uid: Int,
-    val diagnostic: String
-)
+    val diagnostic: String,
+    val resolvedPath: String? = null,
+    val packageName: String? = null
+) {
+    val isAccessible: Boolean
+        get() = exists && listable && readable && writable && readBackVerified && deleteVerified
+}
 
 /**
  * Pure file-system engine used by ShizukuFileUserService.
  * Kept independent of android.os.Binder so path confinement, symlink rejection,
- * and file operations are directly unit-testable on the JVM.
+ * dynamic Mobile Legends directory detection, and file operations are directly unit-testable on the JVM.
  */
 class ShizukuSafeFileEngine(
-    private val targetRootDir: File
+    initialTargetRootDir: File,
+    private val externalDataRoot: File = File(DEFAULT_EXTERNAL_DATA_ROOT)
 ) {
     companion object {
+        const val DEFAULT_EXTERNAL_DATA_ROOT = "/storage/emulated/0/Android/data"
         const val DEFAULT_TARGET_ASSETS_DIR =
             "/storage/emulated/0/Android/data/com.mobiin.gp/files/dragon2017/assets"
 
-        val ALLOWED_CATEGORY_ROOTS = setOf("UI", "Audio", "Art")
         private const val IO_BUFFER_SIZE = 64 * 1024
         private const val TRANSFER_TIMEOUT_SECONDS = 120L
+        private const val MAX_DISCOVERY_DEPTH = 4
+
+        private val RECOGNIZED_ASSET_SUBDIRS = setOf(
+            "art", "audio", "ui", "astclnpacl", "document", "version", "assetbundles", "comlibs"
+        )
+        private val IGNORED_DISCOVERY_DIRS = setOf(
+            "cache", "code_cache", "il2cpp", "shared_prefs", "unityshadercache", "no_backup", "lib"
+        )
 
         const val KEY_EXISTS = "exists"
         const val KEY_LISTABLE = "listable"
@@ -53,12 +69,112 @@ class ShizukuSafeFileEngine(
         const val KEY_AVAILABLE_BYTES = "available_bytes"
         const val KEY_UID = "uid"
         const val KEY_DIAGNOSTIC = "diagnostic"
+        const val KEY_RESOLVED_PATH = "resolved_path"
+        const val KEY_DETECTED_PACKAGE = "detected_package"
 
         const val KEY_PROCESS_STATUS = "process_status"
         const val KEY_PROCESS_DETAIL = "process_detail"
         const val STATUS_NOT_RUNNING = "NOT_RUNNING"
         const val STATUS_RUNNING = "RUNNING"
         const val STATUS_UNCERTAIN = "UNCERTAIN"
+
+        /**
+         * Dynamically discovers the real assets directory inside an installed game's Android/data/<pkg> directory
+         * without blindly assuming a fixed subpath like dragon2017/assets.
+         */
+        fun detectAssetsDirectoryForPackage(
+            gameDataDir: File,
+            packageName: String,
+            symlinkChecker: (File) -> Boolean = ::isSymbolicLinkCompat
+        ): File? {
+            if (packageName == GameTarget.MOBA.packageName) {
+                val fixed = File(gameDataDir, "files/dragon2017/assets")
+                return if (!symlinkChecker(fixed) && fixed.exists() && fixed.isDirectory) fixed else null
+            }
+
+            if (!gameDataDir.exists() || !gameDataDir.isDirectory || symlinkChecker(gameDataDir)) {
+                return null
+            }
+
+            val canonicalBase = runCatching { gameDataDir.canonicalFile }.getOrNull() ?: return null
+            val basePrefix = canonicalBase.path.let {
+                if (it.endsWith(File.separator)) it else it + File.separator
+            }
+
+            data class Candidate(val dir: File, val depth: Int, val score: Int)
+            val candidates = mutableListOf<Candidate>()
+            val queue = ArrayDeque<Pair<File, Int>>()
+            queue.add(canonicalBase to 0)
+
+            while (queue.isNotEmpty()) {
+                val (dir, depth) = queue.removeFirst()
+                val dirCanonical = runCatching { dir.canonicalFile }.getOrNull() ?: continue
+                if (dirCanonical.path != canonicalBase.path && !dirCanonical.path.startsWith(basePrefix)) {
+                    continue
+                }
+                if (symlinkChecker(dir)) continue
+
+                val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+                val childDirs = children.filter { it.isDirectory && !symlinkChecker(it) }
+                val childFiles = children.filter { it.isFile && !symlinkChecker(it) }
+
+                val dirNameLower = dir.name.lowercase()
+                val relFromBase = dirCanonical.path.removePrefix(basePrefix).replace('\\', '/')
+                val underFiles = relFromBase == "files" || relFromBase.startsWith("files/")
+                val recognizedMatches = childDirs.count { it.name.lowercase() in RECOGNIZED_ASSET_SUBDIRS }
+
+                val isNamedAssets = dirNameLower == "assets" && dirCanonical != canonicalBase
+                val hasStrongAssetStructure = recognizedMatches >= 2 && dirCanonical != canonicalBase
+
+                if (isNamedAssets || hasStrongAssetStructure) {
+                    var score = 0
+                    if (isNamedAssets) score += 100
+                    if (underFiles) score += 40
+                    score += recognizedMatches * 25
+                    if (childDirs.isNotEmpty()) score += 15
+                    if (childFiles.isNotEmpty()) score += 10
+                    score -= depth * 5
+                    candidates.add(Candidate(dirCanonical, depth, score))
+                }
+
+                if (depth < MAX_DISCOVERY_DEPTH) {
+                    for (sub in childDirs) {
+                        if (sub.name.lowercase() !in IGNORED_DISCOVERY_DIRS) {
+                            queue.add(sub to (depth + 1))
+                        }
+                    }
+                }
+            }
+
+            return candidates.maxWithOrNull(compareBy<Candidate> { it.score }.thenByDescending { -it.depth })?.dir
+        }
+
+        private fun isSymbolicLinkCompat(file: File): Boolean {
+            val lstatRes = runCatching { Os.lstat(file.path) }
+            val stat = lstatRes.getOrNull()
+            if (stat != null) {
+                return OsConstants.S_ISLNK(stat.st_mode)
+            }
+            val ex = lstatRes.exceptionOrNull()
+            if (ex is ErrnoException) {
+                return false
+            }
+
+            val nioSymlink = runCatching {
+                val pathsCls = Class.forName("java.nio.file.Paths")
+                val filesCls = Class.forName("java.nio.file.Files")
+                val pathCls = Class.forName("java.nio.file.Path")
+                val pathObj = pathsCls.getMethod("get", String::class.java, Array<String>::class.java)
+                    .invoke(null, file.path, emptyArray<String>())
+                filesCls.getMethod("isSymbolicLink", pathCls)
+                    .invoke(null, pathObj) as Boolean
+            }.getOrNull()
+            if (nioSymlink != null) return nioSymlink
+
+            val parentCanonical = file.parentFile?.canonicalFile ?: return false
+            val expected = File(parentCanonical, file.name).path
+            return file.canonicalFile.path != expected
+        }
     }
 
     private data class PosixStat(val uid: Int, val gid: Int, val mode: Int)
@@ -67,16 +183,46 @@ class ShizukuSafeFileEngine(
         Thread(runnable, "shizuku-fs-io").apply { isDaemon = true }
     }
     private val pendingTransfers = ConcurrentHashMap<String, CompletableFuture<Long>>()
-    private val canonicalRoot: File by lazy { targetRootDir.canonicalFile }
+
+    @Volatile
+    private var currentTargetRootDir: File = initialTargetRootDir
+
+    fun currentRootPath(): String = currentTargetRootDir.path
 
     fun shutdown() {
         ioExecutor.shutdownNow()
     }
 
-    fun probeTargetAccess(): TargetAccessProbeResult {
-        val uid = currentUidOrMinusOne()
+    fun probeTargetAccess(): TargetAccessProbeResult =
+        probeDirectoryAccess(currentTargetRootDir, packageName = null)
 
-        if (isSymbolicLinkSafe(targetRootDir)) {
+    fun verifyTargetAccessBundle(): Bundle = toBundle(probeTargetAccess())
+
+    fun inspectGameDestination(packageName: String): TargetAccessProbeResult {
+        val uid = currentUidOrMinusOne()
+        val target = GameTarget.entries.firstOrNull { it.packageName == packageName }
+            ?: return TargetAccessProbeResult(
+                exists = false,
+                listable = false,
+                readable = false,
+                writable = false,
+                availableBytes = 0L,
+                uid = uid,
+                diagnostic = "Unsupported target package: $packageName",
+                resolvedPath = null,
+                packageName = packageName
+            )
+
+        val canonicalExternalBase = runCatching { externalDataRoot.canonicalFile }.getOrElse { externalDataRoot }
+        val gameDataDir = File(canonicalExternalBase, target.packageName)
+
+        if (target == GameTarget.MOBA) {
+            val mobaAssets = File(gameDataDir, "files/dragon2017/assets")
+            return probeDirectoryAccess(mobaAssets, target.packageName)
+        }
+
+        // Mobile Legends: Bang Bang (Mobile) -> dynamically detect and verify real assets directory
+        if (isSymbolicLinkSafe(gameDataDir)) {
             return TargetAccessProbeResult(
                 exists = false,
                 listable = false,
@@ -84,32 +230,139 @@ class ShizukuSafeFileEngine(
                 writable = false,
                 availableBytes = 0L,
                 uid = uid,
-                diagnostic = "Target assets path is a symbolic link and was rejected for safety."
+                diagnostic = "Target game directory is a symbolic link and was rejected.",
+                resolvedPath = null,
+                packageName = target.packageName
             )
         }
 
-        val exists = targetRootDir.exists() && targetRootDir.isDirectory
-        if (!exists) {
-            val gameBase = File("/storage/emulated/0/Android/data/com.mobiin.gp")
-            val diag = if (gameBase.exists()) {
-                "Game folder found, but dragon2017/assets/ does not exist yet. Launch the game once to initialize assets."
+        if (!gameDataDir.exists() || !gameDataDir.isDirectory) {
+            return TargetAccessProbeResult(
+                exists = false,
+                listable = false,
+                readable = false,
+                writable = false,
+                availableBytes = safeStatFsAvailableBytes(canonicalExternalBase),
+                uid = uid,
+                diagnostic = "Data directory for ${target.displayName} (${target.packageName}) was not found or is inaccessible. Launch the game once and verify permissions.",
+                resolvedPath = null,
+                packageName = target.packageName
+            )
+        }
+
+        val detectedDir = detectAssetsDirectoryForPackage(
+            gameDataDir = gameDataDir,
+            packageName = target.packageName,
+            symlinkChecker = ::isSymbolicLinkSafe
+        )
+
+        if (detectedDir == null) {
+            val topChildren = runCatching {
+                gameDataDir.listFiles()?.map { it.name }?.sorted()?.take(6).orEmpty()
+            }.getOrDefault(emptyList())
+            val detail = if (topChildren.isEmpty()) {
+                "No accessible subdirectories were found inside ${target.packageName}."
             } else {
-                "Target game assets directory does not exist: ${targetRootDir.path}"
+                "Found ${topChildren.joinToString(", ")}, but no verified assets directory could be identified."
+            }
+            return TargetAccessProbeResult(
+                exists = false,
+                listable = topChildren.isNotEmpty(),
+                readable = false,
+                writable = false,
+                availableBytes = safeStatFsAvailableBytes(gameDataDir),
+                uid = uid,
+                diagnostic = "Could not identify the assets directory for ${target.displayName}. $detail Launch the game once to initialize assets.",
+                resolvedPath = null,
+                packageName = target.packageName
+            )
+        }
+
+        return probeDirectoryAccess(detectedDir, target.packageName)
+    }
+
+    fun selectTargetForPackage(packageName: String): TargetAccessProbeResult {
+        val result = inspectGameDestination(packageName)
+        val resolved = result.resolvedPath
+        if (resolved != null && result.exists) {
+            val candidate = File(resolved)
+            val canonicalExternalBase = runCatching { externalDataRoot.canonicalFile }.getOrElse { externalDataRoot }
+            val allowedPkgRoot = File(canonicalExternalBase, packageName).canonicalFile
+            val pkgPrefix = allowedPkgRoot.path.let {
+                if (it.endsWith(File.separator)) it else it + File.separator
+            }
+            val candidateCanonical = candidate.canonicalFile
+            if (candidateCanonical.path.startsWith(pkgPrefix) && !isSymbolicLinkSafe(candidateCanonical)) {
+                currentTargetRootDir = candidateCanonical
+            }
+        }
+        return result
+    }
+
+    fun inspectGameDestinationBundle(packageName: String): Bundle =
+        toBundle(inspectGameDestination(packageName))
+
+    fun verifyTargetAccessForPackageBundle(packageName: String): Bundle =
+        toBundle(selectTargetForPackage(packageName))
+
+    private fun toBundle(probe: TargetAccessProbeResult): Bundle {
+        return Bundle().apply {
+            putBoolean(KEY_EXISTS, probe.exists)
+            putBoolean(KEY_LISTABLE, probe.listable)
+            putBoolean(KEY_READABLE, probe.readable)
+            putBoolean(KEY_WRITABLE, probe.writable)
+            putBoolean(KEY_READBACK_VERIFIED, probe.readBackVerified)
+            putBoolean(KEY_DELETE_VERIFIED, probe.deleteVerified)
+            putLong(KEY_AVAILABLE_BYTES, probe.availableBytes)
+            putInt(KEY_UID, probe.uid)
+            putString(KEY_DIAGNOSTIC, probe.diagnostic)
+            putString(KEY_RESOLVED_PATH, probe.resolvedPath ?: "")
+            putString(KEY_DETECTED_PACKAGE, probe.packageName ?: "")
+        }
+    }
+
+    private fun probeDirectoryAccess(dir: File, packageName: String?): TargetAccessProbeResult {
+        val uid = currentUidOrMinusOne()
+
+        if (isSymbolicLinkSafe(dir)) {
+            return TargetAccessProbeResult(
+                exists = false,
+                listable = false,
+                readable = false,
+                writable = false,
+                availableBytes = 0L,
+                uid = uid,
+                diagnostic = "Target assets path is a symbolic link and was rejected for safety.",
+                resolvedPath = null,
+                packageName = packageName
+            )
+        }
+
+        val canonicalTarget = runCatching { dir.canonicalFile }.getOrElse { dir }
+        val exists = canonicalTarget.exists() && canonicalTarget.isDirectory
+        if (!exists) {
+            val pkgRoot = packageName?.let { File(externalDataRoot, it) }
+            val diag = if (pkgRoot != null && pkgRoot.exists()) {
+                "Game data folder exists for $packageName, but assets directory (${canonicalTarget.path}) does not exist yet. Launch the game once to initialize assets."
+            } else {
+                "Target game assets directory does not exist: ${canonicalTarget.path}"
             }
             return TargetAccessProbeResult(
                 exists = false,
                 listable = false,
                 readable = false,
                 writable = false,
-                availableBytes = safeStatFsAvailableBytes(),
+                availableBytes = safeStatFsAvailableBytes(canonicalTarget),
                 uid = uid,
-                diagnostic = diag
+                diagnostic = diag,
+                resolvedPath = null,
+                packageName = packageName
             )
         }
 
-        val entries = targetRootDir.listFiles()
+        val entries = canonicalTarget.listFiles()
         val listable = entries != null
-        val availBytes = safeStatFsAvailableBytes()
+        val availBytes = safeStatFsAvailableBytes(canonicalTarget)
 
         var readable = false
         var writable = false
@@ -118,10 +371,10 @@ class ShizukuSafeFileEngine(
         var diag: String
 
         val probeName = ".bgminject_probe_${UUID.randomUUID().toString().take(8)}"
-        val probeFile = File(canonicalRoot, probeName)
+        val probeFile = File(canonicalTarget, probeName)
         val probePayload = "bgminject-probe-${System.nanoTime()}".toByteArray(Charsets.UTF_8)
         try {
-            val dirStat = if (uid == 0) captureDirectoryReferenceStat(canonicalRoot) else null
+            val dirStat = if (uid == 0) captureDirectoryReferenceStat(canonicalTarget) else null
             FileOutputStream(probeFile, false).use { out ->
                 out.write(probePayload)
                 out.fd.sync()
@@ -142,10 +395,10 @@ class ShizukuSafeFileEngine(
             diag = when {
                 !readBackVerified -> "Write probe created file but read-back verification did not match."
                 !deleteVerified -> "Temporary probe file creation succeeded, but deletion was blocked."
-                else -> "Verified directory access, listing, write, read-back, delete, and ${availBytes / (1024 * 1024)} MB free."
+                else -> "Verified access to ${canonicalTarget.path} (${availBytes / (1024 * 1024)} MB free)."
             }
         } catch (t: Throwable) {
-            diag = "Write/read probe failed in target directory: ${t.message ?: t.javaClass.simpleName}"
+            diag = "Write/read probe failed in ${canonicalTarget.path}: ${t.message ?: t.javaClass.simpleName}"
             if (!readable && entries != null) {
                 val sampleFile = entries.firstOrNull { it.isFile && !isSymbolicLinkSafe(it) }
                 if (sampleFile != null) {
@@ -170,46 +423,29 @@ class ShizukuSafeFileEngine(
             deleteVerified = deleteVerified,
             availableBytes = availBytes,
             uid = uid,
-            diagnostic = diag
+            diagnostic = diag,
+            resolvedPath = canonicalTarget.path,
+            packageName = packageName
         )
     }
 
-    fun verifyTargetAccessBundle(): Bundle {
-        val probe = probeTargetAccess()
-        return Bundle().apply {
-            putBoolean(KEY_EXISTS, probe.exists)
-            putBoolean(KEY_LISTABLE, probe.listable)
-            putBoolean(KEY_READABLE, probe.readable)
-            putBoolean(KEY_WRITABLE, probe.writable)
-            putBoolean(KEY_READBACK_VERIFIED, probe.readBackVerified)
-            putBoolean(KEY_DELETE_VERIFIED, probe.deleteVerified)
-            putLong(KEY_AVAILABLE_BYTES, probe.availableBytes)
-            putInt(KEY_UID, probe.uid)
-            putString(KEY_DIAGNOSTIC, probe.diagnostic)
-        }
-    }
-
     fun exists(relativePath: String): Boolean {
-        val target = resolveSafePath(relativePath, requireCategoryPrefix = false, allowRoot = false)
+        val target = resolveSafePath(relativePath, allowRoot = false)
         return target.exists()
     }
 
     fun isFile(relativePath: String): Boolean {
-        val target = resolveSafePath(relativePath, requireCategoryPrefix = false, allowRoot = false)
+        val target = resolveSafePath(relativePath, allowRoot = false)
         return target.exists() && target.isFile
     }
 
     fun fileSize(relativePath: String): Long {
-        val target = resolveSafePath(relativePath, requireCategoryPrefix = false, allowRoot = false)
+        val target = resolveSafePath(relativePath, allowRoot = false)
         return if (target.exists() && target.isFile) target.length() else -1L
     }
 
     fun listEntries(relativeDir: String): List<String> {
-        val dir = resolveSafePath(
-            relativeDir,
-            requireCategoryPrefix = false,
-            allowRoot = relativeDir.isBlank()
-        )
+        val dir = resolveSafePath(relativeDir, allowRoot = relativeDir.isBlank())
         if (!dir.exists() || !dir.isDirectory) return emptyList()
         val children = dir.listFiles() ?: throw IOException("Directory listing denied for: $relativeDir")
         return children
@@ -219,7 +455,7 @@ class ShizukuSafeFileEngine(
     }
 
     fun openRead(relativePath: String, transferId: String): ParcelFileDescriptor {
-        val target = resolveSafePath(relativePath, requireCategoryPrefix = false, allowRoot = false)
+        val target = resolveSafePath(relativePath, allowRoot = false)
         if (!target.exists() || !target.isFile) {
             throw IllegalStateException("File does not exist: $relativePath")
         }
@@ -254,7 +490,7 @@ class ShizukuSafeFileEngine(
     }
 
     fun openWrite(relativePath: String, transferId: String): ParcelFileDescriptor {
-        val target = resolveSafePath(relativePath, requireCategoryPrefix = true, allowRoot = false)
+        val target = resolveSafePath(relativePath, allowRoot = false)
         val uid = currentUidOrMinusOne()
         val existingTargetStat = if (uid == 0 && target.exists()) captureExactStat(target) else null
 
@@ -322,12 +558,12 @@ class ShizukuSafeFileEngine(
             future.get(TRANSFER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         } catch (t: Throwable) {
             val cause = t.cause ?: t
-            throw IllegalStateException(cause.message ?: "Shizuku stream transfer failed.", cause)
+            throw IllegalStateException(cause.message ?: "File transfer failed.", cause)
         }
     }
 
     fun deleteFile(relativePath: String): Boolean {
-        val target = resolveSafePath(relativePath, requireCategoryPrefix = true, allowRoot = false)
+        val target = resolveSafePath(relativePath, allowRoot = false)
         if (!target.exists()) return true
         if (target.isDirectory) {
             throw IllegalStateException("Refusing to delete directory via deleteFile: $relativePath")
@@ -335,7 +571,7 @@ class ShizukuSafeFileEngine(
         return target.delete()
     }
 
-    fun availableTargetBytes(): Long = safeStatFsAvailableBytes()
+    fun availableTargetBytes(): Long = safeStatFsAvailableBytes(currentTargetRootDir)
 
     fun checkPackageRunning(packageName: String): Bundle {
         val bundle = Bundle()
@@ -405,10 +641,13 @@ class ShizukuSafeFileEngine(
         return pattern.containsMatchIn(line)
     }
 
+    /**
+     * Resolves any safe relative path (including Art, Audio, UI, AstClnPacl, custom folders, and nested subpaths)
+     * strictly confined inside the currently selected game's verified assets root.
+     */
     fun resolveSafePath(
         relativePath: String,
-        requireCategoryPrefix: Boolean,
-        allowRoot: Boolean
+        allowRoot: Boolean = false
     ): File {
         if (relativePath.contains('\u0000')) {
             throw SecurityException("Illegal null byte in relative path.")
@@ -420,10 +659,12 @@ class ShizukuSafeFileEngine(
             throw SecurityException("Absolute paths are rejected: $relativePath")
         }
 
+        val rootDir = currentTargetRootDir
+        val canonicalRoot = rootDir.canonicalFile
         val trimmed = relativePath.trim()
         if (trimmed.isEmpty()) {
             if (allowRoot) {
-                if (isSymbolicLinkSafe(targetRootDir)) {
+                if (isSymbolicLinkSafe(rootDir)) {
                     throw SecurityException("Target root directory is a symbolic link.")
                 }
                 return canonicalRoot
@@ -436,13 +677,7 @@ class ShizukuSafeFileEngine(
             throw SecurityException("Blocked path traversal or malformed segment in: $relativePath")
         }
 
-        if (requireCategoryPrefix && segments.first() !in ALLOWED_CATEGORY_ROOTS) {
-            throw SecurityException(
-                "Operation restricted to UI, Audio, or Art directories (got '${segments.first()}')."
-            )
-        }
-
-        if (isSymbolicLinkSafe(targetRootDir)) {
+        if (isSymbolicLinkSafe(rootDir)) {
             throw SecurityException("Target root directory is a symbolic link.")
         }
 
@@ -471,6 +706,7 @@ class ShizukuSafeFileEngine(
     }
 
     private fun ensureParentDirectoriesSafely(parentDir: File, isRoot: Boolean) {
+        val canonicalRoot = currentTargetRootDir.canonicalFile
         if (parentDir.exists()) {
             if (isSymbolicLinkSafe(parentDir)) {
                 throw SecurityException("Parent directory is a symlink: ${parentDir.name}")
@@ -504,33 +740,7 @@ class ShizukuSafeFileEngine(
         }
     }
 
-    private fun isSymbolicLinkSafe(file: File): Boolean {
-        val lstatRes = runCatching { Os.lstat(file.path) }
-        val stat = lstatRes.getOrNull()
-        if (stat != null) {
-            return OsConstants.S_ISLNK(stat.st_mode)
-        }
-        val ex = lstatRes.exceptionOrNull()
-        if (ex is ErrnoException) {
-            return false
-        }
-
-        // Pure JVM host unit test fallback when android.system.Os is stubbed
-        val nioSymlink = runCatching {
-            val pathsCls = Class.forName("java.nio.file.Paths")
-            val filesCls = Class.forName("java.nio.file.Files")
-            val pathCls = Class.forName("java.nio.file.Path")
-            val pathObj = pathsCls.getMethod("get", String::class.java, Array<String>::class.java)
-                .invoke(null, file.path, emptyArray<String>())
-            filesCls.getMethod("isSymbolicLink", pathCls)
-                .invoke(null, pathObj) as Boolean
-        }.getOrNull()
-        if (nioSymlink != null) return nioSymlink
-
-        val parentCanonical = file.parentFile?.canonicalFile ?: return false
-        val expected = File(parentCanonical, file.name).path
-        return file.canonicalFile.path != expected
-    }
+    private fun isSymbolicLinkSafe(file: File): Boolean = isSymbolicLinkCompat(file)
 
     private fun currentUidOrMinusOne(): Int =
         runCatching { Os.getuid() }.getOrDefault(-1)
@@ -561,12 +771,12 @@ class ShizukuSafeFileEngine(
         }
     }
 
-    private fun safeStatFsAvailableBytes(): Long {
+    private fun safeStatFsAvailableBytes(anchor: File): Long {
         return runCatching {
             val path = when {
-                targetRootDir.exists() -> targetRootDir.absolutePath
+                anchor.exists() -> anchor.absolutePath
                 File("/storage/emulated/0").exists() -> "/storage/emulated/0"
-                else -> targetRootDir.parentFile?.absolutePath ?: "/"
+                else -> anchor.parentFile?.absolutePath ?: "/"
             }
             StatFs(path).availableBytes
         }.getOrDefault(0L)

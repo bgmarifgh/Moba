@@ -1,23 +1,17 @@
 package com.example
 
 import android.content.Context
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.test.core.app.ApplicationProvider
-import com.example.core.model.GameProcessCheckResult
-import com.example.core.model.GameProcessState
+import com.example.core.model.GameTarget
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageDiagnosticErrorCode
-import com.example.core.model.StorageDiagnosticReport
 import com.example.core.model.StorageMode
-import com.example.core.model.WirelessAdbStatus
-import com.example.data.adb.AdbCommandResult
-import com.example.data.adb.AdbDisconnectedException
-import com.example.data.adb.AdbSyncSession
-import com.example.data.adb.EmbeddedAdbManager
-import com.example.data.adb.WirelessAdbClient
+import com.example.data.local.AppDatabase
 import com.example.data.storage.ClassifiedStorageException
 import com.example.data.storage.StorageAccessHelper
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,7 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class ExampleRobolectricTest {
 
     @Test
@@ -40,100 +34,48 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    @Config(sdk = [29])
-    fun `android 10 marks Local ADB unsupported while keeping Shizuku and SAF independent`() {
+    @Config(sdk = [36])
+    fun `selected storage modes never automatically switch between Shizuku and SAF or between games`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val adbManager = EmbeddedAdbManager(context)
-        assertFalse(adbManager.currentStatus().androidVersionSupported)
-
         val helper = StorageAccessHelper(
             context = context,
-            shizukuClient = null,
-            wirelessAdbClient = adbManager
+            shizukuClient = null
         )
 
-        val adbState = helper.resolveStorageAccess(StorageMode.LOCAL_ADB, null)
-        assertTrue(adbState is StorageAccessState.Error)
-        assertEquals(
-            StorageDiagnosticErrorCode.WIRELESS_DEBUGGING_DISABLED,
-            (adbState as StorageAccessState.Error).errorCode
-        )
+        val shizukuMoba = helper.resolveStorageAccess(StorageMode.SHIZUKU, GameTarget.MOBA, null)
+        assertEquals(StorageMode.SHIZUKU, shizukuMoba.activeMode)
+        assertTrue(shizukuMoba is StorageAccessState.Error)
+        assertEquals(GameTarget.MOBA, (shizukuMoba as StorageAccessState.Error).targetGame)
 
-        // Must never fall back to SAF/Shizuku when LOCAL_ADB fails
-        try {
-            helper.requireTargetStorageLocked(StorageMode.LOCAL_ADB, null)
-            fail("Expected ClassifiedStorageException when LOCAL_ADB is unsupported")
-        } catch (e: ClassifiedStorageException) {
-            assertEquals(StorageDiagnosticErrorCode.WIRELESS_DEBUGGING_DISABLED, e.errorCode)
-        }
-    }
-
-    @Test
-    @Config(sdk = [34])
-    fun `selected storage modes never automatically switch to another backend when disconnected`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val readyFakeAdb = object : WirelessAdbClient {
-            override val statusFlow: StateFlow<WirelessAdbStatus> = MutableStateFlow(
-                WirelessAdbStatus(
-                    androidVersionSupported = true,
-                    isPaired = true,
-                    isConnected = true,
-                    shellConnected = true,
-                    directoryExists = true,
-                    directoryListable = true,
-                    directoryReadable = true,
-                    writeTestPassed = true,
-                    readBackVerified = true,
-                    deleteTestPassed = true,
-                    availableTargetBytes = 256L * 1024L * 1024L
-                )
-            )
-            override fun currentStatus(): WirelessAdbStatus = statusFlow.value
-            override fun isConnected(): Boolean = true
-            override fun adbUid(): Int = 2000
-            override fun openSyncSession(): AdbSyncSession = throw UnsupportedOperationException()
-            override fun runConfinedShell(command: String): AdbCommandResult = AdbCommandResult(0, "")
-            override fun onConnectionLost(error: Throwable): AdbDisconnectedException = AdbDisconnectedException("lost")
-            override fun refreshAccessProbe(): StorageDiagnosticReport =
-                StorageDiagnosticReport(StorageMode.LOCAL_ADB, emptyList())
-            override fun checkTargetGameRunning(packageName: String): GameProcessCheckResult =
-                GameProcessCheckResult(GameProcessState.NOT_RUNNING, "Closed")
-        }
-
-        // Even with a ready Local ADB client present, selecting SHIZUKU or SAF must NOT auto-switch to LOCAL_ADB
-        val helper = StorageAccessHelper(
-            context = context,
-            shizukuClient = null,
-            wirelessAdbClient = readyFakeAdb
-        )
-
-        val shizukuState = helper.resolveStorageAccess(StorageMode.SHIZUKU, null)
-        assertEquals(StorageMode.SHIZUKU, shizukuState.activeMode)
-        assertTrue(shizukuState is StorageAccessState.Error)
-
-        val safState = helper.resolveStorageAccess(StorageMode.SAF, null)
-        assertEquals(StorageMode.SAF, safState.activeMode)
-        assertTrue(safState is StorageAccessState.NeedsPermission)
+        val safMobile = helper.resolveStorageAccess(StorageMode.SAF, GameTarget.MOBILE, null)
+        assertEquals(StorageMode.SAF, safMobile.activeMode)
+        assertTrue(safMobile is StorageAccessState.NeedsPermission)
+        assertEquals(GameTarget.MOBILE, (safMobile as StorageAccessState.NeedsPermission).targetGame)
 
         try {
-            helper.requireTargetStorageLocked(StorageMode.SAF, null)
-            fail("SAF failure must not fall back to Local ADB")
+            helper.requireTargetStorageLocked(StorageMode.SAF, null, GameTarget.MOBILE)
+            fail("SAF failure must not fall back to Shizuku")
         } catch (e: ClassifiedStorageException) {
             assertEquals(StorageDiagnosticErrorCode.SAF_PERMISSION_REQUIRED, e.errorCode)
         }
+
+        val destinations = helper.evaluateAllGameDestinations(StorageMode.SHIZUKU, null)
+        assertEquals(2, destinations.size)
+        assertTrue(destinations.containsKey(GameTarget.MOBA))
+        assertTrue(destinations.containsKey(GameTarget.MOBILE))
+        assertFalse(destinations.getValue(GameTarget.MOBA).isAccessible)
+        assertFalse(destinations.getValue(GameTarget.MOBILE).isAccessible)
     }
 
     @Test
-    @Config(sdk = [34])
+    @Config(sdk = [36])
     fun `shizuku UserService satisfies Context and zero-arg constructors, AIDL Stub, and diagnostics`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val manager = com.example.data.shizuku.ShizukuManager(context)
 
-        // Exact UserService contract validation must pass with null failure
         val contractResult = manager.validateUserServiceContract()
         assertEquals(null, contractResult)
 
-        // Both () and (Context) constructors must instantiate cleanly
         val noArgService = com.example.data.shizuku.ShizukuFileUserService()
         val ctxService = com.example.data.shizuku.ShizukuFileUserService(context)
         assertTrue(android.os.IBinder::class.java.isInstance(noArgService))
@@ -143,7 +85,6 @@ class ExampleRobolectricTest {
             noArgService.asBinder().interfaceDescriptor
         )
 
-        // Contract failure categories must classify missing class and non-IBinder class accurately
         assertEquals(
             com.example.core.model.ShizukuFailureCategory.CLASS_NOT_FOUND,
             manager.validateUserServiceContract("com.example.does.NotExistService")?.first
@@ -153,7 +94,6 @@ class ExampleRobolectricTest {
             manager.validateUserServiceContract(String::class.java.name)?.first
         )
 
-        // Bind throwable classification covers all required categories
         assertEquals(
             com.example.core.model.ShizukuFailureCategory.PERMISSION_DENIED,
             manager.classifyBindThrowable(SecurityException("denied")).first
@@ -177,5 +117,70 @@ class ExampleRobolectricTest {
 
         manager.release()
     }
-}
 
+    @Test
+    @Config(sdk = [36])
+    fun `database migration 1 to 2 preserves existing records scoped to com mobiin gp`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null) // in-memory SQLite
+                .callback(object : SupportSQLiteOpenHelper.Callback(1) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            "CREATE TABLE installed_skins (" +
+                                "skinId TEXT NOT NULL PRIMARY KEY, heroId TEXT NOT NULL, heroName TEXT NOT NULL, " +
+                                "skinName TEXT NOT NULL, skinRarity TEXT NOT NULL, skinArtworkUrl TEXT, " +
+                                "packageId TEXT NOT NULL, packageVersion TEXT NOT NULL, installedAtMillis INTEGER NOT NULL, " +
+                                "status TEXT NOT NULL, fileCount INTEGER NOT NULL, totalInstalledBytes INTEGER NOT NULL, " +
+                                "includedFolders TEXT NOT NULL)"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE backup_files (" +
+                                "relativePath TEXT NOT NULL PRIMARY KEY, backupFilePath TEXT, " +
+                                "originalSizeBytes INTEGER NOT NULL, originalSha256 TEXT, " +
+                                "wasNewlyAdded INTEGER NOT NULL, backedUpAtMillis INTEGER NOT NULL)"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE installed_skin_files (" +
+                                "skinId TEXT NOT NULL, relativePath TEXT NOT NULL, installedSizeBytes INTEGER NOT NULL, " +
+                                "PRIMARY KEY(skinId, relativePath))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE installation_history (" +
+                                "localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, remoteId TEXT, " +
+                                "heroId TEXT NOT NULL, heroName TEXT NOT NULL, skinId TEXT NOT NULL, " +
+                                "skinName TEXT NOT NULL, packageId TEXT, packageVersion TEXT NOT NULL, " +
+                                "installedAtMillis INTEGER NOT NULL, result TEXT NOT NULL, " +
+                                "errorDetails TEXT, syncedToSupabase INTEGER NOT NULL)"
+                        )
+                        db.execSQL(
+                            "INSERT INTO installed_skins VALUES (" +
+                                "'skin1','hero1','Tigreal','Lightborn','Epic',NULL,'pkg1','1.0',100,'ACTIVE',1,50,'Art')"
+                        )
+                        db.execSQL(
+                            "INSERT INTO backup_files VALUES ('Art/a.tex','/tmp/a.bak',50,'abc',0,100)"
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                })
+                .build()
+        )
+        val db = helper.writableDatabase
+        AppDatabase.MIGRATION_1_2.migrate(db)
+
+        db.query("SELECT skinId, targetPackage FROM installed_skins").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("skin1", cursor.getString(0))
+            assertEquals(GameTarget.MOBA.packageName, cursor.getString(1))
+        }
+        db.query("SELECT backupKey, targetPackage, relativePath FROM backup_files").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("${GameTarget.MOBA.packageName}|Art/a.tex", cursor.getString(0))
+            assertEquals(GameTarget.MOBA.packageName, cursor.getString(1))
+            assertEquals("Art/a.tex", cursor.getString(2))
+        }
+        helper.close()
+    }
+}

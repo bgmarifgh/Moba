@@ -216,13 +216,13 @@ object StorageProbeRunner {
             steps = steps,
             availableBytes = avail,
             errorCode = if (allOk) null else (failureCode ?: StorageDiagnosticErrorCode.DIRECTORY_READABLE_NOT_WRITABLE),
-            summary = summary
+            summary = summary,
+            resolvedPath = runCatching { storage.describeRoot() }.getOrNull()
         )
     }
 
     private fun defaultConnectionError(backend: StorageMode): StorageDiagnosticErrorCode = when (backend) {
         StorageMode.SHIZUKU -> StorageDiagnosticErrorCode.SHIZUKU_USERSERVICE_FAILED
-        StorageMode.LOCAL_ADB -> StorageDiagnosticErrorCode.ADB_CONNECTION_FAILED
         StorageMode.SAF -> StorageDiagnosticErrorCode.SAF_PERMISSION_REQUIRED
     }
 }

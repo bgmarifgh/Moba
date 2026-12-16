@@ -209,8 +209,7 @@ fun HeroDetailScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             val bannerTitle = when (storageState.activeMode) {
                                 com.example.core.model.StorageMode.SHIZUKU -> "Shizuku Access Needed Before Injection"
-                                com.example.core.model.StorageMode.LOCAL_ADB -> "Local ADB Needed Before Injection"
-                                com.example.core.model.StorageMode.SAF -> "SAF Folder Access Needed Before Injection"
+                                com.example.core.model.StorageMode.SAF -> "Folder Access Needed Before Injection"
                             }
                             Text(
                                 text = bannerTitle,

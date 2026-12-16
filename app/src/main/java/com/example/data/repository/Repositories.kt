@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.core.model.AppBackendConfig
+import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameProcessState
+import com.example.core.model.GameTarget
 import com.example.core.model.Hero
 import com.example.core.model.InstallPhase
 import com.example.core.model.InstallProgressState
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
@@ -76,6 +79,7 @@ class SkinInstallationRepository(
     private val installMutex = Mutex()
     private var activeJob: Job? = null
     private var lastAttemptedSkin: Pair<Hero, Skin>? = null
+    private var lastAttemptedTarget: GameTarget? = null
 
     private val _installState = MutableStateFlow(InstallProgressState())
     val installState: StateFlow<InstallProgressState> = _installState.asStateFlow()
@@ -84,29 +88,34 @@ class SkinInstallationRepository(
     val backupsFlow: Flow<List<BackupFileEntity>> = backupDao.observeAllBackups()
     val historyFlow: Flow<List<InstallationHistoryEntity>> = historyDao.observeAll()
 
-    fun startInjection(hero: Hero, skin: Skin) {
+    fun startInjection(hero: Hero, skin: Skin, explicitTarget: GameTarget? = null) {
         if (!installMutex.tryLock()) {
             return
         }
         lastAttemptedSkin = hero to skin
 
         activeJob = scope.launch {
+            val targetGame = explicitTarget ?: preferencesRepository.selectedGameTargetFlow.first()
+            lastAttemptedTarget = targetGame
             var currentVersion = skin.activePackage?.version ?: "unknown"
             val pkg = skin.activePackage
             var currentPhase = InstallPhase.VERIFYING_PACKAGE
             var lockedBackend: StorageMode? = null
+            var verifiedAssetsPath: String = targetGame.fixedAssetsPath ?: targetGame.packageName
             var downloadedZipFile: File? = null
             var gameFilesTouched = false
 
             try {
-                // 1. Verify published, compatible package
+                // 1. Verify published, compatible package & lock destination game + storage backend
                 _installState.value = InstallProgressState(
                     skinId = skin.id,
                     skinName = skin.name,
                     heroName = hero.name,
                     packageVersion = currentVersion,
+                    targetGame = targetGame,
+                    targetAssetsPath = verifiedAssetsPath,
                     phase = InstallPhase.VERIFYING_PACKAGE,
-                    statusDetail = "Verifying package & storage access…"
+                    statusDetail = "Verifying ${targetGame.shortLabel} destination…"
                 )
 
                 if (pkg == null || !skin.isAvailableToInstall) {
@@ -118,21 +127,26 @@ class SkinInstallationRepository(
                     downloadedZipFile = cachedCandidate
                 }
 
-                // Resolve and LOCK one verified concrete storage backend for the entire install.
                 val preferredMode = preferencesRepository.storageModeFlow.first()
                 val persistedUri = preferencesRepository.safTreeUriFlow.first()
-                val resolvedTarget = storageAccessHelper.requireTargetStorageLocked(preferredMode, persistedUri)
+                val resolvedTarget = storageAccessHelper.requireTargetStorageLocked(
+                    storageMode = preferredMode,
+                    persistedUriString = persistedUri,
+                    target = targetGame
+                )
                 lockedBackend = resolvedTarget.concreteMode
+                verifiedAssetsPath = resolvedTarget.verifiedDestinationPath
 
                 _installState.value = _installState.value.copy(
                     activeBackend = lockedBackend,
-                    statusDetail = "Locked ${lockedBackend.label} backend • Checking game process…"
+                    targetGame = targetGame,
+                    targetAssetsPath = verifiedAssetsPath,
+                    statusDetail = "Locked ${targetGame.shortLabel} (${lockedBackend.label}) • Checking game status…"
                 )
 
-                // Safety check: block injection if com.mobiin.gp is running (or uncertain under Shizuku/ADB)
-                assertGameNotRunning(lockedBackend)
+                // Safety check: block injection only if the selected game is running
+                assertGameNotRunning(lockedBackend, targetGame)
 
-                // Check Wi-Fi-only preference only if we don't already have a verified cached ZIP
                 val cachedAlreadyValid = downloadedZipFile?.let {
                     it.exists() && ChecksumVerifier.verifySha256(it, pkg.sha256Checksum)
                 } == true
@@ -141,12 +155,12 @@ class SkinInstallationRepository(
                     throw IOException("Wi-Fi-only downloads are enabled in Settings. Connect to Wi-Fi or disable the setting.")
                 }
 
-                // 2. Obtain authorized signed download URL from Supabase
+                // 2. Obtain authorized signed download URL
                 currentPhase = InstallPhase.AUTHORIZING_DOWNLOAD
                 _installState.value = _installState.value.copy(
                     phase = InstallPhase.AUTHORIZING_DOWNLOAD,
                     totalBytes = pkg.fileSize,
-                    statusDetail = "Requesting authorized package URL…"
+                    statusDetail = "Preparing package download…"
                 )
                 val signedUrl = supabaseService.authorizePackageDownloadUrl(pkg)
 
@@ -176,7 +190,7 @@ class SkinInstallationRepository(
                 currentPhase = InstallPhase.VERIFYING_CHECKSUM
                 _installState.value = _installState.value.copy(
                     phase = InstallPhase.VERIFYING_CHECKSUM,
-                    statusDetail = "Verifying SHA-256 integrity…"
+                    statusDetail = "Verifying package integrity…"
                 )
                 if (!ChecksumVerifier.verifySha256(zipFile, pkg.sha256Checksum)) {
                     zipFile.delete()
@@ -184,16 +198,16 @@ class SkinInstallationRepository(
                     throw ChecksumMismatchException("Package checksum verification failed. The corrupted file was deleted.")
                 }
 
-                // 6. Validate ZIP structure, path traversal, and optional UI/Audio/Art folders
+                // 6. Validate flexible ZIP structure & path safety (all valid asset folders supported)
                 currentPhase = InstallPhase.VALIDATING_ZIP
                 _installState.value = _installState.value.copy(
                     phase = InstallPhase.VALIDATING_ZIP,
-                    statusDetail = "Inspecting ZIP entries and UI/Audio/Art directories…"
+                    statusDetail = "Inspecting archive contents & safety rules…"
                 )
                 val validation = ZipPackageValidator.validate(zipFile)
 
-                // 7, 8, 9. Re-check game isn't running -> Backup originals -> Extract using LOCKED backend -> Verify
-                assertGameNotRunning(lockedBackend)
+                // 7, 8, 9. Re-check selected game isn't running -> Backup originals -> Extract & copy -> Verify
+                assertGameNotRunning(lockedBackend, targetGame)
                 val autoBackup = preferencesRepository.autoBackupFlow.first()
                 currentPhase = InstallPhase.BACKING_UP
                 val report = backupAndInstallEngine.installValidatedPackage(
@@ -208,7 +222,9 @@ class SkinInstallationRepository(
                     skinArtworkUrl = skin.artworkUrl,
                     packageId = pkg.id,
                     packageVersion = pkg.version,
-                    autoBackup = autoBackup
+                    autoBackup = autoBackup,
+                    targetGame = targetGame,
+                    verifiedAssetsPath = verifiedAssetsPath
                 ) { backingUp, currentFile, totalFiles, detail ->
                     if (!backingUp) {
                         gameFilesTouched = true
@@ -221,13 +237,14 @@ class SkinInstallationRepository(
                         currentFileIndex = currentFile,
                         totalFiles = totalFiles,
                         detectedFolders = validation.detectedFolders,
-                        missingFolders = validation.missingFolders,
+                        skippedCount = validation.skippedCount,
                         statusDetail = detail
                     )
                 }
 
-                // 10. Record verified success in history & sync to Supabase
+                // 10. Record verified success in history
                 recordHistory(
+                    targetPackage = targetGame.packageName,
                     heroId = hero.id,
                     heroName = hero.name,
                     skinId = skin.id,
@@ -238,22 +255,21 @@ class SkinInstallationRepository(
                     errorDetails = null
                 )
 
-                val missingNote = if (report.missingFolders.isNotEmpty()) {
-                    " (note: package omits ${report.missingFolders.joinToString(", ")})"
-                } else ""
-
                 _installState.value = _installState.value.copy(
                     phase = InstallPhase.COMPLETED,
-                    currentFileIndex = report.fileCount,
-                    totalFiles = report.fileCount,
+                    currentFileIndex = report.copiedCount,
+                    totalFiles = report.copiedCount,
+                    copiedCount = report.copiedCount,
+                    skippedCount = report.skippedCount,
+                    failedCount = report.failedCount,
                     detectedFolders = report.detectedFolders,
-                    missingFolders = report.missingFolders,
                     failureDiagnostics = null,
                     errorMessage = null,
-                    statusDetail = "Verified ${report.fileCount} asset files installed via ${lockedBackend.label}$missingNote."
+                    statusDetail = "Injected into ${targetGame.shortLabel}: ${report.copiedCount} copied, ${report.skippedCount} skipped, ${report.failedCount} failed."
                 )
             } catch (ce: CancellationException) {
                 recordHistory(
+                    targetPackage = targetGame.packageName,
                     heroId = hero.id,
                     heroName = hero.name,
                     skinId = skin.id,
@@ -265,21 +281,24 @@ class SkinInstallationRepository(
                 )
                 _installState.value = _installState.value.copy(
                     phase = InstallPhase.CANCELLED,
-                    statusDetail = "Installation cancelled safely.",
+                    statusDetail = "Injection cancelled safely.",
                     errorMessage = null,
                     failureDiagnostics = null
                 )
             } catch (t: Throwable) {
-                val msg = t.message ?: "Installation failed unexpectedly."
+                val msg = t.message ?: "Injection failed unexpectedly."
                 val zipPreserved = downloadedZipFile?.exists() == true && downloadedZipFile.length() > 0L
                 val diagnostics = InstallFailureClassifier.classify(
                     throwable = t,
                     failedPhase = currentPhase,
                     activeBackend = lockedBackend,
                     zipPreservedInCache = zipPreserved,
-                    gameFilesWereTouched = gameFilesTouched
+                    gameFilesWereTouched = gameFilesTouched,
+                    targetGame = targetGame,
+                    targetPath = verifiedAssetsPath
                 )
                 recordHistory(
+                    targetPackage = targetGame.packageName,
                     heroId = hero.id,
                     heroName = hero.name,
                     skinId = skin.id,
@@ -311,7 +330,7 @@ class SkinInstallationRepository(
 
     fun retryLastInstall() {
         val last = lastAttemptedSkin ?: return
-        startInjection(last.first, last.second)
+        startInjection(last.first, last.second, lastAttemptedTarget)
     }
 
     fun resetInstallState() {
@@ -322,16 +341,22 @@ class SkinInstallationRepository(
 
     suspend fun restoreSkin(skin: InstalledSkinEntity): Result<Int> {
         if (!installMutex.tryLock()) {
-            return Result.failure(IllegalStateException("Another installation or restore operation is already running."))
+            return Result.failure(IllegalStateException("Another injection or restore operation is already running."))
         }
         return try {
+            val targetGame = GameTarget.fromPackage(skin.targetPackage)
             val storageMode = preferencesRepository.storageModeFlow.first()
             val persistedUri = preferencesRepository.safTreeUriFlow.first()
-            val resolved = storageAccessHelper.requireTargetStorageLocked(storageMode, persistedUri)
-            assertGameNotRunning(resolved.concreteMode)
+            val resolved = storageAccessHelper.requireTargetStorageLocked(storageMode, persistedUri, targetGame)
+            assertGameNotRunning(resolved.concreteMode, targetGame)
 
-            val restoredCount = backupAndInstallEngine.restoreSkin(skin.skinId, resolved.storage)
+            val restoredCount = backupAndInstallEngine.restoreSkin(
+                skinId = skin.skinId,
+                targetStorage = resolved.storage,
+                targetPackage = skin.targetPackage
+            )
             recordHistory(
+                targetPackage = skin.targetPackage,
                 heroId = skin.heroId,
                 heroName = skin.heroName,
                 skinId = skin.skinId,
@@ -356,9 +381,11 @@ class SkinInstallationRepository(
         return try {
             val storageMode = preferencesRepository.storageModeFlow.first()
             val persistedUri = preferencesRepository.safTreeUriFlow.first()
-            val resolved = storageAccessHelper.requireTargetStorageLocked(storageMode, persistedUri)
-            assertGameNotRunning(resolved.concreteMode)
-            val restoredCount = backupAndInstallEngine.restoreAllBackups(resolved.storage)
+            val restoredCount = backupAndInstallEngine.restoreAllBackups { targetGame ->
+                val resolved = storageAccessHelper.requireTargetStorageLocked(storageMode, persistedUri, targetGame)
+                assertGameNotRunning(resolved.concreteMode, targetGame)
+                resolved.storage
+            }
             Result.success(restoredCount)
         } catch (t: Throwable) {
             Result.failure(t)
@@ -367,39 +394,47 @@ class SkinInstallationRepository(
         }
     }
 
-    suspend fun clearDownloadCache(): Long = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun clearDownloadCache(): Long = withContext(Dispatchers.IO) {
         packageDownloader.clearDownloadsCache()
     }
 
-    suspend fun getCacheSizeBytes(): Long = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun getCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
         packageDownloader.calculateCacheSizeBytes()
     }
 
     suspend fun getBackupSizeBytes(): Long = backupAndInstallEngine.calculateTotalBackupBytes()
 
-    suspend fun resolveStorageState(): StorageAccessState = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun resolveStorageState(target: GameTarget? = null): StorageAccessState = withContext(Dispatchers.IO) {
         val mode = preferencesRepository.storageModeFlow.first()
         val uri = preferencesRepository.safTreeUriFlow.first()
-        storageAccessHelper.resolveStorageAccess(mode, uri)
+        val effectiveTarget = target ?: preferencesRepository.selectedGameTargetFlow.first()
+        storageAccessHelper.resolveStorageAccess(mode, effectiveTarget, uri)
     }
 
-    suspend fun evaluateSafBackend(): SafBackendStatus = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun evaluateAllGameDestinations(): Map<GameTarget, GameDestinationStatus> = withContext(Dispatchers.IO) {
+        val mode = preferencesRepository.storageModeFlow.first()
         val uri = preferencesRepository.safTreeUriFlow.first()
-        storageAccessHelper.evaluateSafStatus(uri)
+        storageAccessHelper.evaluateAllGameDestinations(mode, uri)
     }
 
-    private fun assertGameNotRunning(concreteMode: StorageMode) {
-        val check = storageAccessHelper.checkGameRunning(concreteMode)
+    suspend fun evaluateSafBackend(target: GameTarget? = null): SafBackendStatus = withContext(Dispatchers.IO) {
+        val uri = preferencesRepository.safTreeUriFlow.first()
+        val effectiveTarget = target ?: preferencesRepository.selectedGameTargetFlow.first()
+        storageAccessHelper.evaluateSafStatus(uri, effectiveTarget)
+    }
+
+    private fun assertGameNotRunning(concreteMode: StorageMode, targetGame: GameTarget) {
+        val check = storageAccessHelper.checkGameRunning(concreteMode, targetGame)
         when (check.state) {
             GameProcessState.RUNNING -> {
                 throw GameRunningException(
-                    "Target game (${AppBackendConfig.TARGET_GAME_PACKAGE}) is currently running. Close the game completely before modifying skin assets."
+                    "${targetGame.displayName} (${targetGame.packageName}) is currently running. Close the game completely before modifying skin assets."
                 )
             }
             GameProcessState.UNCERTAIN -> {
-                if (concreteMode == StorageMode.SHIZUKU || concreteMode == StorageMode.LOCAL_ADB) {
+                if (concreteMode == StorageMode.SHIZUKU) {
                     throw GameRunningException(
-                        "Cannot verify whether ${AppBackendConfig.TARGET_GAME_PACKAGE} is closed (${check.detail}). Close the game completely and try again."
+                        "Cannot verify whether ${targetGame.shortLabel} (${targetGame.packageName}) is closed (${check.detail}). Close the game completely and try again."
                     )
                 }
             }
@@ -408,6 +443,7 @@ class SkinInstallationRepository(
     }
 
     private suspend fun recordHistory(
+        targetPackage: String,
         heroId: String,
         heroName: String,
         skinId: String,
@@ -419,6 +455,7 @@ class SkinInstallationRepository(
     ) {
         val localId = historyDao.insert(
             InstallationHistoryEntity(
+                targetPackage = targetPackage,
                 heroId = heroId,
                 heroName = heroName,
                 skinId = skinId,

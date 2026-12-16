@@ -7,7 +7,6 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
-import com.example.data.adb.EmbeddedAdbManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.SupabaseApiClient
@@ -32,8 +31,7 @@ class AppContainer(application: Application) {
     val database: AppDatabase = AppDatabase.create(application)
     val preferencesRepository = PreferencesRepository(application)
     val shizukuManager = ShizukuManager(application)
-    val embeddedAdbManager = EmbeddedAdbManager(application)
-    val storageAccessHelper = StorageAccessHelper(application, shizukuManager, embeddedAdbManager)
+    val storageAccessHelper = StorageAccessHelper(application, shizukuManager)
 
     private val supabaseService = SupabaseApiClient(okHttpClient)
     private val packageDownloader = PackageDownloader(
@@ -44,7 +42,8 @@ class AppContainer(application: Application) {
         backupRootDir = File(application.filesDir, "backups/originals"),
         backupDao = database.backupDao(),
         installedSkinDao = database.installedSkinDao(),
-        availableBytesProvider = { storageAccessHelper.availableInternalBytes() }
+        availableBytesProvider = { storageAccessHelper.availableInternalBytes() },
+        tempExtractRootDir = File(application.cacheDir, "extract_tmp")
     )
 
     val catalogueRepository = CatalogueRepository(supabaseService)
@@ -86,7 +85,6 @@ class BgmInjectApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
-        // Bounded memory & disk caching for smooth performance on lower-end Android devices
         return ImageLoader.Builder(this)
             .okHttpClient(container.okHttpClient)
             .memoryCache {
@@ -97,7 +95,7 @@ class BgmInjectApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache"))
-                    .maxSizeBytes(64L * 1024L * 1024L) // 64 MB cap
+                    .maxSizeBytes(64L * 1024L * 1024L)
                     .build()
             }
             .crossfade(200)

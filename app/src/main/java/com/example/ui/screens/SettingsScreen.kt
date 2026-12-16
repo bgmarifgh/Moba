@@ -23,10 +23,13 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -43,19 +46,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.core.model.AppBackendConfig
+import com.example.core.model.GameDestinationStatus
+import com.example.core.model.GameTarget
 import com.example.core.model.SafBackendStatus
 import com.example.core.model.ShizukuStatus
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
 import com.example.core.model.ThemePreference
-import com.example.core.model.WirelessAdbStatus
+import com.example.ui.components.GameDestinationOptionCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.RoleFilterPill
 import com.example.ui.components.SafSettingsCard
 import com.example.ui.components.ShizukuSettingsCard
 import com.example.ui.components.StatusBadge
-import com.example.ui.components.WirelessAdbSettingsCard
 import com.example.ui.components.formatFileSize
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CharcoalBase
@@ -72,19 +75,18 @@ import com.example.ui.theme.TextSilver
 fun SettingsScreen(
     storageState: StorageAccessState,
     storageMode: StorageMode,
+    selectedGameTarget: GameTarget,
+    gameDestinations: Map<GameTarget, GameDestinationStatus>,
     shizukuStatus: ShizukuStatus,
-    wirelessAdbStatus: WirelessAdbStatus,
     safStatus: SafBackendStatus,
-    savedAdbHost: String?,
-    savedAdbPort: Int?,
-    suggestedAdbHost: String,
     backupCount: Int,
     backupSizeBytes: Long,
     cacheSizeBytes: Long,
     autoBackupEnabled: Boolean,
     wifiOnlyDownloads: Boolean,
     themePreference: ThemePreference,
-    isSupabaseConfigured: Boolean,
+    onSelectGameTarget: (GameTarget) -> Unit,
+    onRefreshGameDestinations: () -> Unit,
     onSelectStorageMode: (StorageMode) -> Unit,
     onGrantFolderAccess: () -> Unit,
     onTestSafAccess: () -> Unit,
@@ -92,12 +94,6 @@ fun SettingsScreen(
     onAuthorizeShizuku: () -> Unit,
     onRecheckShizukuAccess: () -> Unit,
     onDisconnectShizuku: () -> Unit,
-    onStartAdbDiscovery: () -> Unit,
-    onPairWirelessAdb: (host: String, pairingPort: Int, code: String) -> Unit,
-    onConnectWirelessAdb: (host: String, connectPort: Int) -> Unit,
-    onReconnectWirelessAdb: () -> Unit,
-    onTestWirelessAdbAccess: () -> Unit,
-    onDisconnectWirelessAdb: () -> Unit,
     onToggleAutoBackup: (Boolean) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onRestoreAllBackups: () -> Unit,
@@ -115,7 +111,7 @@ fun SettingsScreen(
             textContentColor = TextSilver,
             title = { Text("Restore All Original Assets?") },
             text = {
-                Text("This restores every backed-up original file in com.mobiin.gp/files/dragon2017/assets/ and clears all active skin records.")
+                Text("This restores every backed-up original asset file to its target game directory and clears all active skin records.")
             },
             confirmButton = {
                 TextButton(
@@ -148,14 +144,66 @@ fun SettingsScreen(
                     color = TextPureWhite
                 )
                 Text(
-                    text = "Storage backends, real verification diagnostics, backups, and appearance",
+                    text = "Target game edition, Shizuku access, backups, and appearance",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSilver
                 )
             }
         }
 
-        // Preferred Storage Method & Active Summary
+        // Target Game Destination Selection
+        item {
+            GlassCard(accentGlow = false) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.SportsEsports,
+                                contentDescription = null,
+                                tint = CrimsonAccent
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Target Game Edition",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPureWhite
+                            )
+                        }
+                        IconButton(
+                            onClick = onRefreshGameDestinations,
+                            modifier = Modifier.testTag("settings_refresh_games_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh game destinations",
+                                tint = TextSilver
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Choose which Mobile Legends: Bang Bang installation receives skin packages. You will also confirm the destination before each injection.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSilver
+                    )
+
+                    GameTarget.entries.forEach { target ->
+                        val destStatus = gameDestinations[target] ?: GameDestinationStatus(target = target)
+                        GameDestinationOptionCard(
+                            status = destStatus,
+                            isSelected = selectedGameTarget == target,
+                            onClick = { onSelectGameTarget(target) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Storage Access Summary
         item {
             GlassCard(accentGlow = storageState !is StorageAccessState.Granted) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -189,15 +237,8 @@ fun SettingsScreen(
                         )
                     }
 
-                    val localAdbSupported = wirelessAdbStatus.androidVersionSupported
-                    val availableModes = if (localAdbSupported) {
-                        listOf(StorageMode.SHIZUKU, StorageMode.LOCAL_ADB, StorageMode.SAF)
-                    } else {
-                        listOf(StorageMode.SHIZUKU, StorageMode.SAF)
-                    }
-
                     Text(
-                        text = "Storage Method (Independent)",
+                        text = "Access Method",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextPureWhite
                     )
@@ -205,7 +246,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        availableModes.forEach { mode ->
+                        listOf(StorageMode.SHIZUKU, StorageMode.SAF).forEach { mode ->
                             RoleFilterPill(
                                 label = mode.label,
                                 selected = storageMode == mode,
@@ -219,7 +260,7 @@ fun SettingsScreen(
                         text = when (storageState) {
                             is StorageAccessState.Granted -> {
                                 val resolvedLabel = (storageState.resolvedConcreteMode ?: storageState.activeMode).label
-                                "Active ($resolvedLabel): ${storageState.locationLabel}\nTarget game detected: ${if (storageState.isGameInstalled) "Yes" else "Not detected"}"
+                                "Active ($resolvedLabel): ${storageState.locationLabel}\nDestination: ${storageState.verifiedDestinationPath}\nGame detected: ${if (storageState.isGameInstalled) "Yes" else "Not detected"}"
                             }
                             is StorageAccessState.NeedsPermission -> storageState.reason
                             is StorageAccessState.Error -> storageState.message
@@ -227,17 +268,11 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (storageState is StorageAccessState.Error) AmberWarning else TextSilver
                     )
-
-                    Text(
-                        text = "Each storage method operates independently and is never switched automatically if another method fails.\nTarget: ${AppBackendConfig.TARGET_ASSETS_RELATIVE_DISPLAY}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSilver
-                    )
                 }
             }
         }
 
-        // Backend 1: Shizuku Card
+        // Shizuku Card
         item {
             ShizukuSettingsCard(
                 status = shizukuStatus,
@@ -249,29 +284,11 @@ fun SettingsScreen(
             )
         }
 
-        // Backend 2: Local ADB Card (shown only on Android 11+ / API 30+)
-        if (wirelessAdbStatus.androidVersionSupported) {
-            item {
-                WirelessAdbSettingsCard(
-                    status = wirelessAdbStatus,
-                    savedHost = savedAdbHost,
-                    savedPort = savedAdbPort,
-                    suggestedHost = suggestedAdbHost,
-                    isActiveMode = storageMode == StorageMode.LOCAL_ADB,
-                    onStartDiscovery = onStartAdbDiscovery,
-                    onPair = onPairWirelessAdb,
-                    onConnect = onConnectWirelessAdb,
-                    onReconnect = onReconnectWirelessAdb,
-                    onTestAccess = onTestWirelessAdbAccess,
-                    onDisconnect = onDisconnectWirelessAdb
-                )
-            }
-        }
-
-        // Backend 3: SAF / Direct Access Card
+        // Folder Access Card
         item {
             SafSettingsCard(
                 status = safStatus,
+                targetGame = selectedGameTarget,
                 isActiveMode = storageMode == StorageMode.SAF,
                 onGrantFolderAccess = onGrantFolderAccess,
                 onTestAccess = onTestSafAccess
@@ -447,7 +464,7 @@ fun SettingsScreen(
             }
         }
 
-        // App Info & Privacy
+        // App Info & Safety
         item {
             GlassCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -459,16 +476,15 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "App & Backend Info",
+                            text = "App Info",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPureWhite
                         )
                     }
                     Text(
                         text = "bgminject v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
-                            "Package: ${BuildConfig.APPLICATION_ID}\n" +
-                            "Target Game: ${AppBackendConfig.TARGET_GAME_PACKAGE}\n" +
-                            "Supabase Connected: ${if (isSupabaseConfigured) "Configured" else "Missing Credentials"}",
+                            "App ID: ${BuildConfig.APPLICATION_ID}\n" +
+                            "Selected Target: ${selectedGameTarget.displayName} (${selectedGameTarget.packageName})",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSilver
                     )
@@ -483,7 +499,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Cosmetic replacement only. bgminject modifies only local UI, Audio, and Art asset files via user-authorized Shizuku, Local ADB, or SAF permissions, verifies SHA-256 package checksums, backs up originals before replacing, and stores only an anonymous random device UUID for installation history sync.",
+                            text = "Cosmetic asset replacement only. bgminject extracts and injects verified skin package folders into the selected Mobile Legends: Bang Bang edition using user-authorized Shizuku or Folder Access permissions, verifies package integrity, and backs up original assets before modifying files.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSilver
                         )

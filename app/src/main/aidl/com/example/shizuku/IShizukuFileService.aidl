@@ -17,4 +17,6 @@ interface IShizukuFileService {
     boolean deleteFile(String relativePath) = 9;
     long availableTargetBytes() = 10;
     Bundle checkPackageRunning(String packageName) = 11;
+    Bundle verifyTargetAccessForPackage(String packageName) = 12;
+    Bundle inspectGameDestination(String packageName) = 13;
 }

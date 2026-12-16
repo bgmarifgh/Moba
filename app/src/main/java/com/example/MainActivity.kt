@@ -81,6 +81,7 @@ import com.example.core.model.HeroRole
 import com.example.core.model.RecommendedBackendAction
 import com.example.core.model.StorageMode
 import com.example.ui.BgmInjectViewModel
+import com.example.ui.components.InjectionConfirmationDialog
 import com.example.ui.components.InstallProgressSheet
 import com.example.ui.navigation.HeroDetailRoute
 import com.example.ui.navigation.HeroesRoute
@@ -162,11 +163,11 @@ private fun BgmInjectRoot(
     val catalogueState by viewModel.catalogueState.collectAsStateWithLifecycle()
     val storageState by viewModel.storageState.collectAsStateWithLifecycle()
     val storageMode by viewModel.storageMode.collectAsStateWithLifecycle()
+    val selectedGameTarget by viewModel.selectedGameTarget.collectAsStateWithLifecycle()
+    val gameDestinations by viewModel.gameDestinations.collectAsStateWithLifecycle()
+    val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
-    val wirelessAdbStatus by viewModel.wirelessAdbStatus.collectAsStateWithLifecycle()
     val safStatus by viewModel.safStatus.collectAsStateWithLifecycle()
-    val savedAdbHost by viewModel.savedAdbHost.collectAsStateWithLifecycle()
-    val savedAdbPort by viewModel.savedAdbPort.collectAsStateWithLifecycle()
     val installedSkins by viewModel.installedSkins.collectAsStateWithLifecycle()
     val backups by viewModel.backups.collectAsStateWithLifecycle()
     val historyItems by viewModel.historyItems.collectAsStateWithLifecycle()
@@ -184,22 +185,24 @@ private fun BgmInjectRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshBackendsOnResume()
-            } else if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.stopAdbDiscovery()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            viewModel.stopAdbDiscovery()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    val installedMap = remember(installedSkins) {
-        installedSkins.associateBy { it.skinId }
+    val installedMap = remember(installedSkins, selectedGameTarget) {
+        installedSkins
+            .filter { it.targetPackage == selectedGameTarget.packageName }
+            .associateBy { it.skinId }
     }
-    val installedSkinIds = remember(installedSkins) {
-        installedSkins.filter { it.status == "ACTIVE" }.map { it.skinId }.toSet()
+    val installedSkinIds = remember(installedSkins, selectedGameTarget) {
+        installedSkins
+            .filter { it.targetPackage == selectedGameTarget.packageName && it.status == "ACTIVE" }
+            .map { it.skinId }
+            .toSet()
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -240,16 +243,6 @@ private fun BgmInjectRoot(
                 !shizukuStatus.permissionGranted -> viewModel.authorizeShizuku()
                 else -> viewModel.connectShizuku()
             }
-            StorageMode.LOCAL_ADB -> {
-                if (wirelessAdbStatus.isPaired && (!wirelessAdbStatus.isConnected || !wirelessAdbStatus.shellConnected) && savedAdbPort != null) {
-                    viewModel.reconnectWirelessAdb()
-                } else {
-                    if (wirelessAdbStatus.androidVersionSupported) {
-                        viewModel.startAdbDiscovery()
-                    }
-                    navigateTopLevel(SettingsRoute)
-                }
-            }
         }
     }
 
@@ -257,16 +250,6 @@ private fun BgmInjectRoot(
         when (action) {
             RecommendedBackendAction.AUTHORIZE_SHIZUKU -> viewModel.authorizeShizuku()
             RecommendedBackendAction.RECONNECT_SHIZUKU -> viewModel.connectShizuku()
-            RecommendedBackendAction.PAIR_ADB,
-            RecommendedBackendAction.CONNECT_ADB -> {
-                if (wirelessAdbStatus.isPaired && savedAdbPort != null && action == RecommendedBackendAction.CONNECT_ADB) {
-                    viewModel.reconnectWirelessAdb()
-                } else {
-                    viewModel.dismissInstallSheet()
-                    viewModel.startAdbDiscovery()
-                    navigateTopLevel(SettingsRoute)
-                }
-            }
             RecommendedBackendAction.GRANT_SAF -> onRequestSafFolder()
             RecommendedBackendAction.OPEN_SETTINGS -> {
                 viewModel.dismissInstallSheet()
@@ -339,6 +322,7 @@ private fun BgmInjectRoot(
                             HomeScreen(
                                 catalogueState = catalogueState,
                                 storageState = storageState,
+                                selectedGameTarget = selectedGameTarget,
                                 installedSkinIds = installedSkinIds,
                                 onRefresh = viewModel::refreshCatalogue,
                                 onRoleSelected = { role ->
@@ -348,7 +332,7 @@ private fun BgmInjectRoot(
                                     navController.navigate(HeroDetailRoute(heroId))
                                 },
                                 onSkinInject = { hero, skin ->
-                                    viewModel.startInjection(hero, skin)
+                                    viewModel.requestInjectionConfirmation(hero, skin)
                                 },
                                 onGrantStorageAccess = ::handleStorageSetupOrFix,
                                 onBrowseAllHeroes = {
@@ -382,7 +366,7 @@ private fun BgmInjectRoot(
                                 installedMap = installedMap,
                                 storageState = storageState,
                                 onBack = { navController.popBackStack() },
-                                onInjectSkin = viewModel::startInjection,
+                                onInjectSkin = viewModel::requestInjectionConfirmation,
                                 onRestoreSkin = viewModel::restoreSkin,
                                 onGrantStorageAccess = ::handleStorageSetupOrFix
                             )
@@ -415,19 +399,18 @@ private fun BgmInjectRoot(
                             SettingsScreen(
                                 storageState = storageState,
                                 storageMode = storageMode,
+                                selectedGameTarget = selectedGameTarget,
+                                gameDestinations = gameDestinations,
                                 shizukuStatus = shizukuStatus,
-                                wirelessAdbStatus = wirelessAdbStatus,
                                 safStatus = safStatus,
-                                savedAdbHost = savedAdbHost,
-                                savedAdbPort = savedAdbPort,
-                                suggestedAdbHost = remember(wirelessAdbStatus) { viewModel.suggestedAdbHost() },
                                 backupCount = backups.size,
                                 backupSizeBytes = backupSizeBytes,
                                 cacheSizeBytes = cacheSizeBytes,
                                 autoBackupEnabled = autoBackupEnabled,
                                 wifiOnlyDownloads = wifiOnlyDownloads,
                                 themePreference = themePreference,
-                                isSupabaseConfigured = catalogueState.appConfig.isConfigured,
+                                onSelectGameTarget = viewModel::selectGameTarget,
+                                onRefreshGameDestinations = viewModel::refreshGameDestinations,
                                 onSelectStorageMode = viewModel::setStorageMode,
                                 onGrantFolderAccess = onRequestSafFolder,
                                 onTestSafAccess = viewModel::testSafAccess,
@@ -435,12 +418,6 @@ private fun BgmInjectRoot(
                                 onAuthorizeShizuku = viewModel::authorizeShizuku,
                                 onRecheckShizukuAccess = viewModel::recheckShizukuAccess,
                                 onDisconnectShizuku = viewModel::disconnectShizuku,
-                                onStartAdbDiscovery = viewModel::startAdbDiscovery,
-                                onPairWirelessAdb = viewModel::pairWirelessAdb,
-                                onConnectWirelessAdb = viewModel::connectWirelessAdb,
-                                onReconnectWirelessAdb = viewModel::reconnectWirelessAdb,
-                                onTestWirelessAdbAccess = viewModel::testWirelessAdbAccess,
-                                onDisconnectWirelessAdb = viewModel::disconnectWirelessAdb,
                                 onToggleAutoBackup = viewModel::setAutoBackup,
                                 onToggleWifiOnly = viewModel::setWifiOnlyDownloads,
                                 onRestoreAllBackups = viewModel::restoreAllBackups,
@@ -466,6 +443,21 @@ private fun BgmInjectRoot(
                 }
             }
         }
+    }
+
+    pendingConfirmation?.let { (hero, skin) ->
+        InjectionConfirmationDialog(
+            hero = hero,
+            skin = skin,
+            selectedGame = selectedGameTarget,
+            gameDestinations = gameDestinations,
+            storageState = storageState,
+            onSelectGame = viewModel::selectGameTarget,
+            onRefreshDestinations = viewModel::refreshGameDestinations,
+            onSetupStorageAccess = ::handleStorageSetupOrFix,
+            onConfirmInject = viewModel::confirmAndStartInjection,
+            onDismiss = viewModel::dismissInjectionConfirmation
+        )
     }
 
     if (showInstallSheet) {

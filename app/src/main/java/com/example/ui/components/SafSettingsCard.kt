@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.core.model.GameTarget
 import com.example.core.model.SafBackendStatus
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CrimsonAccent
@@ -41,6 +42,7 @@ import com.example.ui.theme.TextSilver
 @Composable
 fun SafSettingsCard(
     status: SafBackendStatus,
+    targetGame: GameTarget,
     isActiveMode: Boolean,
     onGrantFolderAccess: () -> Unit,
     onTestAccess: () -> Unit,
@@ -64,7 +66,7 @@ fun SafSettingsCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "SAF (Storage Access Framework)",
+                        text = "Folder Access (Alternative)",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPureWhite
                     )
@@ -99,7 +101,7 @@ fun SafSettingsCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Android 11+ Scoped Storage often prevents the system file picker from selecting /Android/data/com.mobiin.gp/. If SAF is blocked on your device, switch to Shizuku or Local ADB above.",
+                        text = "Android 11+ restricts folder selection inside Android/data/${targetGame.packageName}/ on many devices. Use Shizuku above if folder picking is blocked.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextPureWhite
                     )
@@ -107,7 +109,7 @@ fun SafSettingsCard(
             }
 
             Text(
-                text = "Current folder: ${status.locationLabel ?: "None selected"}",
+                text = "Current folder (${targetGame.shortLabel}): ${status.locationLabel ?: "None selected"}",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSilver
             )
@@ -125,13 +127,13 @@ fun SafSettingsCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     StorageCheckRow(
-                        label = "SAF persisted URI granted",
+                        label = "Persisted folder permission",
                         ok = !status.persistedUri.isNullOrBlank(),
                         okText = "Granted",
                         failText = "Not Granted"
                     )
                     StorageCheckRow(
-                        label = "Direct legacy storage",
+                        label = "Direct folder access",
                         ok = status.directLegacyAvailable,
                         okText = "Detected",
                         failText = "Restricted / Missing"
@@ -150,7 +152,7 @@ fun SafSettingsCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CrimsonPrimaryButton(
-                    text = if (status.persistedUri.isNullOrBlank()) "Grant SAF Folder" else "Change SAF Folder",
+                    text = if (status.persistedUri.isNullOrBlank()) "Grant Folder" else "Change Folder",
                     icon = Icons.Rounded.FolderOpen,
                     onClick = onGrantFolderAccess,
                     modifier = Modifier

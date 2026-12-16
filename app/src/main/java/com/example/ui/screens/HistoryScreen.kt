@@ -96,8 +96,9 @@ fun HistoryScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPureWhite
                                 )
+                                val gameEdition = com.example.core.model.GameTarget.fromPackage(item.targetPackage)
                                 Text(
-                                    text = "${item.heroName} • Package v${item.packageVersion}",
+                                    text = "${item.heroName} • v${item.packageVersion} • ${gameEdition.shortLabel}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSilver
                                 )
@@ -119,7 +120,7 @@ fun HistoryScreen(
                                 color = TextSilver
                             )
                             Text(
-                                text = if (item.syncedToSupabase) "Synced" else "Local",
+                                text = if (item.syncedToSupabase) "Recorded" else "Saved on device",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (item.syncedToSupabase) EmeraldSuccess else TextSilver
                             )

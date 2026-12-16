@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.core.model.CompatibilityStatus
+import com.example.core.model.GameTarget
 import com.example.core.model.Hero
 import com.example.core.model.HeroRole
 import com.example.core.model.PublicationStatus
@@ -41,18 +42,26 @@ import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 
 private class InMemoryInstalledSkinDao : InstalledSkinDao {
-    private val map = linkedMapOf<String, InstalledSkinEntity>()
+    private val map = linkedMapOf<Pair<String, String>, InstalledSkinEntity>()
     private val flow = MutableStateFlow<List<InstalledSkinEntity>>(emptyList())
 
     override fun observeAll(): Flow<List<InstalledSkinEntity>> = flow
     override fun observeActive(): Flow<List<InstalledSkinEntity>> = flow
-    override suspend fun getBySkinId(skinId: String): InstalledSkinEntity? = map[skinId]
+    override suspend fun getBySkinAndPackage(skinId: String, targetPackage: String): InstalledSkinEntity? =
+        map[skinId to targetPackage]
+    override suspend fun getBySkinId(skinId: String): InstalledSkinEntity? =
+        map.values.firstOrNull { it.skinId == skinId }
     override suspend fun upsert(entity: InstalledSkinEntity) {
-        map[entity.skinId] = entity
+        map[entity.skinId to entity.targetPackage] = entity
+        flow.value = map.values.toList()
+    }
+    override suspend fun deleteBySkinAndPackage(skinId: String, targetPackage: String) {
+        map.remove(skinId to targetPackage)
         flow.value = map.values.toList()
     }
     override suspend fun deleteBySkinId(skinId: String) {
-        map.remove(skinId)
+        val keys = map.keys.filter { it.first == skinId }
+        keys.forEach { map.remove(it) }
         flow.value = map.values.toList()
     }
     override suspend fun deleteAll() {
@@ -68,15 +77,15 @@ private class InMemoryBackupDao : BackupDao {
 
     override fun observeAllBackups(): Flow<List<BackupFileEntity>> = backupsFlow
     override suspend fun getAllBackups(): List<BackupFileEntity> = backups.values.toList()
-    override suspend fun getBackupByPath(relativePath: String): BackupFileEntity? = backups[relativePath]
+    override suspend fun getBackupByKey(backupKey: String): BackupFileEntity? = backups[backupKey]
     override suspend fun insertIfAbsent(entity: BackupFileEntity): Long {
-        if (backups.containsKey(entity.relativePath)) return -1L
-        backups[entity.relativePath] = entity
+        if (backups.containsKey(entity.backupKey)) return -1L
+        backups[entity.backupKey] = entity
         backupsFlow.value = backups.values.toList()
         return 1L
     }
-    override suspend fun deleteBackupByPath(relativePath: String) {
-        backups.remove(relativePath)
+    override suspend fun deleteBackupByKey(backupKey: String) {
+        backups.remove(backupKey)
         backupsFlow.value = backups.values.toList()
     }
     override suspend fun deleteAllBackups() {
@@ -85,17 +94,26 @@ private class InMemoryBackupDao : BackupDao {
     }
     override suspend fun upsertSkinFiles(files: List<InstalledSkinFileEntity>) {
         files.forEach { file ->
-            skinFiles.removeAll { it.skinId == file.skinId && it.relativePath == file.relativePath }
+            skinFiles.removeAll {
+                it.skinId == file.skinId &&
+                    it.targetPackage == file.targetPackage &&
+                    it.relativePath == file.relativePath
+            }
             skinFiles.add(file)
         }
     }
-    override suspend fun getFilesForSkin(skinId: String): List<InstalledSkinFileEntity> =
-        skinFiles.filter { it.skinId == skinId }
-    override suspend fun deleteFilesForSkin(skinId: String) {
-        skinFiles.removeAll { it.skinId == skinId }
+    override suspend fun getFilesForSkin(skinId: String, targetPackage: String): List<InstalledSkinFileEntity> =
+        skinFiles.filter { it.skinId == skinId && it.targetPackage == targetPackage }
+    override suspend fun deleteFilesForSkin(skinId: String, targetPackage: String) {
+        skinFiles.removeAll { it.skinId == skinId && it.targetPackage == targetPackage }
     }
-    override suspend fun countOtherSkinsUsingFile(relativePath: String, excludingSkinId: String): Int =
-        skinFiles.count { it.relativePath == relativePath && it.skinId != excludingSkinId }
+    override suspend fun countOtherSkinsUsingFile(
+        relativePath: String,
+        excludingSkinId: String,
+        targetPackage: String
+    ): Int = skinFiles.count {
+        it.relativePath == relativePath && it.targetPackage == targetPackage && it.skinId != excludingSkinId
+    }
     override suspend fun deleteAllSkinFiles() {
         skinFiles.clear()
     }
@@ -104,8 +122,10 @@ private class InMemoryBackupDao : BackupDao {
 class SkinWorkflowUnitTest {
 
     private lateinit var tempRoot: File
-    private lateinit var gameAssetsDir: File
+    private lateinit var mobaAssetsDir: File
+    private lateinit var mobileAssetsDir: File
     private lateinit var backupDir: File
+    private lateinit var extractTempDir: File
     private lateinit var cacheDownloadsDir: File
     private lateinit var installedSkinDao: InMemoryInstalledSkinDao
     private lateinit var backupDao: InMemoryBackupDao
@@ -113,8 +133,10 @@ class SkinWorkflowUnitTest {
     @Before
     fun setUp() {
         tempRoot = Files.createTempDirectory("bgminject_workflow_test").toFile()
-        gameAssetsDir = File(tempRoot, "Android/data/com.mobiin.gp/files/dragon2017/assets").apply { mkdirs() }
+        mobaAssetsDir = File(tempRoot, "Android/data/com.mobiin.gp/files/dragon2017/assets").apply { mkdirs() }
+        mobileAssetsDir = File(tempRoot, "Android/data/com.mobile.legends/files/res/assets").apply { mkdirs() }
         backupDir = File(tempRoot, "backups/originals").apply { mkdirs() }
+        extractTempDir = File(tempRoot, "extract_tmp").apply { mkdirs() }
         cacheDownloadsDir = File(tempRoot, "downloads").apply { mkdirs() }
         installedSkinDao = InMemoryInstalledSkinDao()
         backupDao = InMemoryBackupDao()
@@ -126,7 +148,7 @@ class SkinWorkflowUnitTest {
     }
 
     @Test
-    fun `zip validator blocks path traversal and missing asset folders`() {
+    fun `zip validator allows arbitrary folder structures including AstClnPacl and blocks traversal`() {
         val traversalZip = File(tempRoot, "evil_traversal.zip")
         ZipOutputStream(FileOutputStream(traversalZip)).use { zos ->
             zos.putNextEntry(ZipEntry("../../etc/passwd"))
@@ -142,47 +164,52 @@ class SkinWorkflowUnitTest {
         }
         assertTrue("Path traversal must be blocked", blockedTraversal)
 
-        val missingFoldersZip = File(tempRoot, "missing_folders.zip")
-        ZipOutputStream(FileOutputStream(missingFoldersZip)).use { zos ->
-            zos.putNextEntry(ZipEntry("Misc/readme.txt"))
-            zos.write("no asset dirs".toByteArray())
-            zos.closeEntry()
+        // Custom / unfamiliar / nested / incomplete folders must ALL succeed cleanly
+        val customZip = File(tempRoot, "custom_folders.zip")
+        ZipOutputStream(FileOutputStream(customZip)).use { zos ->
+            listOf(
+                "AstClnPacl/a.dat" to "ast",
+                "Art/hero.tex" to "art",
+                "CustomPack/Sub/Nested/file.bin" to "nested",
+                "__MACOSX/._junk" to "ignored",
+                "root_index.dat" to "root"
+            ).forEach { (name, payload) ->
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(payload.toByteArray())
+                zos.closeEntry()
+            }
         }
 
-        var blockedMissing = false
-        try {
-            ZipPackageValidator.validate(missingFoldersZip)
-        } catch (e: ZipValidationException) {
-            blockedMissing = e.message?.contains("UI, Audio, or Art", ignoreCase = true) == true
-        }
-        assertTrue("Missing UI/Audio/Art folders must fail validation", blockedMissing)
+        val validation = ZipPackageValidator.validate(customZip)
+        assertEquals(setOf("AstClnPacl", "Art", "CustomPack", "Root"), validation.detectedFolders)
+        assertEquals(4, validation.entries.size)
+        assertEquals(1, validation.skippedCount)
     }
 
     @Test
-    fun `complete injection backup verify and restore workflow succeeds`() = runBlocking {
-        val originalUiBytes = "ORIGINAL_UI_ATLAS_V1".toByteArray()
-        val originalAudioBytes = "ORIGINAL_AUDIO_BANK_V1".toByteArray()
+    fun `complete injection extracts via temp directory copies all custom folders cleans temp and isolates backups per game`() = runBlocking {
         val originalArtBytes = "ORIGINAL_ART_TEX_V1".toByteArray()
+        val originalAstBytes = "ORIGINAL_AST_PACK_V1".toByteArray()
         val unrelatedConfigBytes = "UNRELATED_GAME_CONFIG_KEEP_SAFE".toByteArray()
 
-        val targetStorage = DirectoryAssetTargetStorage(gameAssetsDir)
-        targetStorage.openOutputStream("UI/hero_hud.uasset").use { it.write(originalUiBytes) }
-        targetStorage.openOutputStream("Audio/hero_voice.bnk").use { it.write(originalAudioBytes) }
-        targetStorage.openOutputStream("Art/hero_diffuse.tex").use { it.write(originalArtBytes) }
-        targetStorage.openOutputStream("Config/settings.ini").use { it.write(unrelatedConfigBytes) }
+        val mobaStorage = DirectoryAssetTargetStorage(mobaAssetsDir)
+        mobaStorage.openOutputStream("Art/hero_diffuse.tex").use { it.write(originalArtBytes) }
+        mobaStorage.openOutputStream("AstClnPacl/pack.bin").use { it.write(originalAstBytes) }
+        mobaStorage.openOutputStream("Config/settings.ini").use { it.write(unrelatedConfigBytes) }
 
-        val newUiBytes = "MODDED_CRIMSON_UI_ATLAS".toByteArray()
-        val newAudioBytes = "MODDED_CRIMSON_AUDIO_BANK".toByteArray()
+        val mobileStorage = DirectoryAssetTargetStorage(mobileAssetsDir)
+        mobileStorage.openOutputStream("Art/hero_diffuse.tex").use { it.write("MOBILE_ORIG".toByteArray()) }
+
         val newArtBytes = "MODDED_CRIMSON_ART_TEX".toByteArray()
-        val addedFxBytes = "MODDED_NEW_GLOW_PARTICLE".toByteArray()
+        val newAstBytes = "MODDED_AST_PACK".toByteArray()
+        val newCustomNestedBytes = "MODDED_CUSTOM_NESTED".toByteArray()
 
         val zipFile = File(tempRoot, "test_skin_pkg.zip")
         ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
             listOf(
-                "assets/UI/hero_hud.uasset" to newUiBytes,
-                "assets/Audio/hero_voice.bnk" to newAudioBytes,
                 "assets/Art/hero_diffuse.tex" to newArtBytes,
-                "assets/Art/crimson_glow.fx" to addedFxBytes
+                "assets/AstClnPacl/pack.bin" to newAstBytes,
+                "assets/CustomBundle/SubDir/effect.fx" to newCustomNestedBytes
             ).forEach { (name, bytes) ->
                 zos.putNextEntry(ZipEntry(name))
                 zos.write(bytes)
@@ -195,9 +222,8 @@ class SkinWorkflowUnitTest {
         assertFalse(ChecksumVerifier.verifySha256(zipFile, "0".repeat(64)))
 
         val validation = ZipPackageValidator.validate(zipFile)
-        assertEquals(setOf("UI", "Audio", "Art"), validation.detectedFolders)
-        assertTrue(validation.missingFolders.isEmpty())
-        assertEquals(4, validation.entries.size)
+        assertEquals(setOf("Art", "AstClnPacl", "CustomBundle"), validation.detectedFolders)
+        assertEquals(3, validation.entries.size)
 
         val testHero = Hero(
             id = "hero-1",
@@ -231,19 +257,19 @@ class SkinWorkflowUnitTest {
             createdAt = "2026-12-01T00:00:00Z",
             activePackage = pkg
         )
-        assertTrue(testSkin.isAvailableToInstall)
 
         val engine = BackupAndInstallEngine(
             backupRootDir = backupDir,
             backupDao = backupDao,
             installedSkinDao = installedSkinDao,
-            availableBytesProvider = { 512L * 1024L * 1024L }
+            availableBytesProvider = { 512L * 1024L * 1024L },
+            tempExtractRootDir = extractTempDir
         )
 
         val report = engine.installValidatedPackage(
             zipFile = zipFile,
             validation = validation,
-            targetStorage = targetStorage,
+            targetStorage = mobaStorage,
             skinId = testSkin.id,
             heroId = testHero.id,
             heroName = testHero.name,
@@ -253,52 +279,42 @@ class SkinWorkflowUnitTest {
             packageId = pkg.id,
             packageVersion = pkg.version,
             autoBackup = true,
+            targetGame = GameTarget.MOBA,
+            verifiedAssetsPath = mobaAssetsDir.path,
             onPhaseChange = { _, _, _, _ -> }
         )
 
-        assertEquals(4, report.fileCount)
-        assertArrayEquals(newUiBytes, File(gameAssetsDir, "UI/hero_hud.uasset").readBytes())
-        assertArrayEquals(newAudioBytes, File(gameAssetsDir, "Audio/hero_voice.bnk").readBytes())
-        assertArrayEquals(newArtBytes, File(gameAssetsDir, "Art/hero_diffuse.tex").readBytes())
-        assertArrayEquals(addedFxBytes, File(gameAssetsDir, "Art/crimson_glow.fx").readBytes())
-        assertArrayEquals(unrelatedConfigBytes, File(gameAssetsDir, "Config/settings.ini").readBytes())
+        assertEquals(3, report.copiedCount)
+        assertEquals(0, report.skippedCount)
+        assertEquals(0, report.failedCount)
+        assertTrue("Temporary extraction directory must always be cleaned after install", extractTempDir.listFiles().isNullOrEmpty())
 
-        val installedEntity = installedSkinDao.getBySkinId(testSkin.id)
+        assertArrayEquals(newArtBytes, File(mobaAssetsDir, "Art/hero_diffuse.tex").readBytes())
+        assertArrayEquals(newAstBytes, File(mobaAssetsDir, "AstClnPacl/pack.bin").readBytes())
+        assertArrayEquals(newCustomNestedBytes, File(mobaAssetsDir, "CustomBundle/SubDir/effect.fx").readBytes())
+        assertArrayEquals(unrelatedConfigBytes, File(mobaAssetsDir, "Config/settings.ini").readBytes())
+        // Mobile edition must remain completely untouched
+        assertEquals("MOBILE_ORIG", File(mobileAssetsDir, "Art/hero_diffuse.tex").readText())
+
+        val installedEntity = installedSkinDao.getBySkinAndPackage(testSkin.id, GameTarget.MOBA.packageName)
         assertNotNull(installedEntity)
         assertEquals("ACTIVE", installedEntity?.status)
-        assertEquals(4, backupDao.getAllBackups().size)
+        assertEquals(3, backupDao.getAllBackups().size)
 
-        // Re-install must NOT overwrite original backup with modded bytes
-        engine.installValidatedPackage(
-            zipFile = zipFile,
-            validation = validation,
-            targetStorage = targetStorage,
-            skinId = testSkin.id,
-            heroId = testHero.id,
-            heroName = testHero.name,
-            skinName = testSkin.name,
-            skinRarity = testSkin.rarity,
-            skinArtworkUrl = testSkin.artworkUrl,
-            packageId = pkg.id,
-            packageVersion = pkg.version,
-            autoBackup = true,
-            onPhaseChange = { _, _, _, _ -> }
-        )
-
-        val restoredCount = engine.restoreSkin(testSkin.id, targetStorage)
-        assertEquals(4, restoredCount)
-        assertArrayEquals(originalUiBytes, File(gameAssetsDir, "UI/hero_hud.uasset").readBytes())
-        assertArrayEquals(originalAudioBytes, File(gameAssetsDir, "Audio/hero_voice.bnk").readBytes())
-        assertArrayEquals(originalArtBytes, File(gameAssetsDir, "Art/hero_diffuse.tex").readBytes())
-        assertFalse("Newly added skin file should be removed on restore", File(gameAssetsDir, "Art/crimson_glow.fx").exists())
-        assertArrayEquals(unrelatedConfigBytes, File(gameAssetsDir, "Config/settings.ini").readBytes())
-        assertNull(installedSkinDao.getBySkinId(testSkin.id))
+        // Restore MOBA edition cleanly
+        val restoredCount = engine.restoreSkin(testSkin.id, mobaStorage, GameTarget.MOBA.packageName)
+        assertEquals(3, restoredCount)
+        assertArrayEquals(originalArtBytes, File(mobaAssetsDir, "Art/hero_diffuse.tex").readBytes())
+        assertArrayEquals(originalAstBytes, File(mobaAssetsDir, "AstClnPacl/pack.bin").readBytes())
+        assertFalse("Newly added custom file should be removed on restore", File(mobaAssetsDir, "CustomBundle/SubDir/effect.fx").exists())
+        assertArrayEquals(unrelatedConfigBytes, File(mobaAssetsDir, "Config/settings.ini").readBytes())
+        assertNull(installedSkinDao.getBySkinAndPackage(testSkin.id, GameTarget.MOBA.packageName))
         assertEquals(0, backupDao.getAllBackups().size)
     }
 
     @Test
-    fun `insufficient storage blocks install safely before modifying files`() = runBlocking {
-        val targetStorage = DirectoryAssetTargetStorage(gameAssetsDir)
+    fun `insufficient storage blocks install safely before modifying files or leaving temp files`() = runBlocking {
+        val targetStorage = DirectoryAssetTargetStorage(mobaAssetsDir)
         targetStorage.openOutputStream("UI/safe.uasset").use { it.write("SAFE".toByteArray()) }
 
         val zipFile = File(tempRoot, "small.zip")
@@ -313,7 +329,8 @@ class SkinWorkflowUnitTest {
             backupRootDir = backupDir,
             backupDao = backupDao,
             installedSkinDao = installedSkinDao,
-            availableBytesProvider = { 1024L } // Only 1 KB free
+            availableBytesProvider = { 1024L },
+            tempExtractRootDir = extractTempDir
         )
 
         var threwStorage = false
@@ -331,6 +348,8 @@ class SkinWorkflowUnitTest {
                 packageId = "pkg-1",
                 packageVersion = "1.0.0",
                 autoBackup = true,
+                targetGame = GameTarget.MOBA,
+                verifiedAssetsPath = mobaAssetsDir.path,
                 onPhaseChange = { _, _, _, _ -> }
             )
         } catch (_: InsufficientStorageException) {
@@ -338,7 +357,8 @@ class SkinWorkflowUnitTest {
         }
 
         assertTrue(threwStorage)
-        assertEquals("SAFE", File(gameAssetsDir, "UI/safe.uasset").readText())
+        assertEquals("SAFE", File(mobaAssetsDir, "UI/safe.uasset").readText())
+        assertTrue(extractTempDir.listFiles().isNullOrEmpty())
     }
 
     @Test

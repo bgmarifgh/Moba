@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.BgmInjectApplication
 import com.example.core.model.AppBackendConfig
+import com.example.core.model.GameDestinationStatus
+import com.example.core.model.GameTarget
 import com.example.core.model.Hero
 import com.example.core.model.InstallProgressState
 import com.example.core.model.SafBackendStatus
@@ -15,7 +17,6 @@ import com.example.core.model.Skin
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
 import com.example.core.model.ThemePreference
-import com.example.core.model.WirelessAdbStatus
 import com.example.data.local.BackupFileEntity
 import com.example.data.local.InstallationHistoryEntity
 import com.example.data.local.InstalledSkinEntity
@@ -26,7 +27,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,7 +65,6 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     private val preferencesRepository = container.preferencesRepository
     private val storageAccessHelper = container.storageAccessHelper
     private val shizukuManager = container.shizukuManager
-    private val embeddedAdbManager = container.embeddedAdbManager
 
     private val _catalogueState = MutableStateFlow(CatalogueUiState())
     val catalogueState: StateFlow<CatalogueUiState> = _catalogueState.asStateFlow()
@@ -80,19 +79,23 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     val shizukuStatus: StateFlow<ShizukuStatus> = shizukuManager.statusFlow
 
-    val wirelessAdbStatus: StateFlow<WirelessAdbStatus> = embeddedAdbManager.statusFlow
-
     private val _safStatus = MutableStateFlow(SafBackendStatus())
     val safStatus: StateFlow<SafBackendStatus> = _safStatus.asStateFlow()
 
-    val savedAdbHost: StateFlow<String?> = preferencesRepository.wirelessAdbHostFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    val savedAdbPort: StateFlow<Int?> = preferencesRepository.wirelessAdbPortFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
     val storageMode: StateFlow<StorageMode> = preferencesRepository.storageModeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StorageMode.SHIZUKU)
+
+    val selectedGameTarget: StateFlow<GameTarget> = preferencesRepository.selectedGameTargetFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GameTarget.MOBA)
+
+    private val _gameDestinations = MutableStateFlow(
+        GameTarget.entries.associateWith { GameDestinationStatus(target = it) }
+    )
+    val gameDestinations: StateFlow<Map<GameTarget, GameDestinationStatus>> =
+        _gameDestinations.asStateFlow()
+
+    private val _pendingConfirmation = MutableStateFlow<Pair<Hero, Skin>?>(null)
+    val pendingConfirmation: StateFlow<Pair<Hero, Skin>?> = _pendingConfirmation.asStateFlow()
 
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
@@ -135,14 +138,16 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             combine(
                 shizukuManager.statusFlow,
-                embeddedAdbManager.statusFlow,
                 preferencesRepository.storageModeFlow,
-                preferencesRepository.safTreeUriFlow
-            ) { _, _, mode, uri ->
-                mode to uri
-            }.collect {
-                _storageState.value = installRepository.resolveStorageState()
-                _safStatus.value = installRepository.evaluateSafBackend()
+                preferencesRepository.safTreeUriFlow,
+                preferencesRepository.selectedGameTargetFlow
+            ) { _, mode, uri, target ->
+                Triple(mode, uri, target)
+            }.collect { (_, _, target) ->
+                shizukuManager.setSelectedTargetGame(target)
+                _storageState.value = installRepository.resolveStorageState(target)
+                _safStatus.value = installRepository.evaluateSafBackend(target)
+                _gameDestinations.value = installRepository.evaluateAllGameDestinations()
             }
         }
     }
@@ -177,14 +182,14 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
                     skins = skins,
                     isRefreshing = false
                 )
-            } catch (e: SupabaseNotConfiguredException) {
+            } catch (_: SupabaseNotConfiguredException) {
                 _catalogueState.value = _catalogueState.value.copy(
                     status = CatalogueStatus.NotConfigured,
                     isRefreshing = false
                 )
             } catch (t: Throwable) {
                 _catalogueState.value = _catalogueState.value.copy(
-                    status = CatalogueStatus.Error(t.message ?: "Failed to load Supabase catalogue."),
+                    status = CatalogueStatus.Error(t.message ?: "Unable to load skin catalogue."),
                     isRefreshing = false
                 )
             }
@@ -193,8 +198,10 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshStorageAndMetrics() {
         viewModelScope.launch {
-            _storageState.value = installRepository.resolveStorageState()
-            _safStatus.value = installRepository.evaluateSafBackend()
+            val target = selectedGameTarget.value
+            _storageState.value = installRepository.resolveStorageState(target)
+            _safStatus.value = installRepository.evaluateSafBackend(target)
+            _gameDestinations.value = installRepository.evaluateAllGameDestinations()
             _cacheSizeBytes.value = installRepository.getCacheSizeBytes()
             _backupSizeBytes.value = installRepository.getBackupSizeBytes()
         }
@@ -207,30 +214,50 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun selectGameTarget(target: GameTarget) {
+        viewModelScope.launch {
+            preferencesRepository.setSelectedGameTarget(target)
+            shizukuManager.setSelectedTargetGame(target)
+            if (shizukuManager.isServiceConnected()) {
+                withContext(Dispatchers.IO) {
+                    shizukuManager.refreshAccessProbe(target)
+                }
+            }
+            _storageState.value = installRepository.resolveStorageState(target)
+            _safStatus.value = installRepository.evaluateSafBackend(target)
+            _gameDestinations.value = installRepository.evaluateAllGameDestinations()
+        }
+    }
+
+    fun refreshGameDestinations() {
+        viewModelScope.launch {
+            if (shizukuManager.isServiceConnected()) {
+                withContext(Dispatchers.IO) {
+                    shizukuManager.refreshAccessProbe(selectedGameTarget.value)
+                }
+            }
+            _storageState.value = installRepository.resolveStorageState(selectedGameTarget.value)
+            _gameDestinations.value = installRepository.evaluateAllGameDestinations()
+        }
+    }
+
     fun setStorageMode(mode: StorageMode) {
         viewModelScope.launch {
-            if (mode == StorageMode.LOCAL_ADB && !embeddedAdbManager.currentStatus().androidVersionSupported) {
-                _actionMessage.value = "Local ADB Wireless Debugging requires Android 11+."
-                return@launch
-            }
             preferencesRepository.setStorageMode(mode)
-            when (mode) {
-                StorageMode.SHIZUKU -> {
-                    embeddedAdbManager.stopDiscovery()
-                    shizukuManager.refreshStatusAndAutoBindIfReady()
-                }
-                StorageMode.LOCAL_ADB -> embeddedAdbManager.startDiscovery()
-                StorageMode.SAF -> embeddedAdbManager.stopDiscovery()
+            if (mode == StorageMode.SHIZUKU) {
+                shizukuManager.refreshStatusAndAutoBindIfReady()
             }
-            _storageState.value = installRepository.resolveStorageState()
-            _safStatus.value = installRepository.evaluateSafBackend()
+            val target = selectedGameTarget.value
+            _storageState.value = installRepository.resolveStorageState(target)
+            _safStatus.value = installRepository.evaluateSafBackend(target)
+            _gameDestinations.value = installRepository.evaluateAllGameDestinations()
         }
     }
 
     fun connectShizuku() {
         viewModelScope.launch {
             val status = shizukuManager.connectAndVerify()
-            _storageState.value = installRepository.resolveStorageState()
+            refreshStorageAndMetrics()
             _actionMessage.value = status.diagnosticMessage
         }
     }
@@ -241,14 +268,15 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun recheckShizukuAccess() {
         viewModelScope.launch {
+            val target = selectedGameTarget.value
             val status = if (shizukuManager.isServiceConnected()) {
                 withContext(Dispatchers.IO) {
-                    shizukuManager.refreshAccessProbe()
+                    shizukuManager.refreshAccessProbe(target)
                 }
             } else {
                 shizukuManager.connectAndVerify()
             }
-            _storageState.value = installRepository.resolveStorageState()
+            refreshStorageAndMetrics()
             _actionMessage.value = status.diagnosticMessage
         }
     }
@@ -256,83 +284,16 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     fun disconnectShizuku() {
         shizukuManager.disconnect()
         refreshStorageAndMetrics()
-        _actionMessage.value = "Shizuku UserService disconnected."
-    }
-
-    fun suggestedAdbHost(): String = embeddedAdbManager.suggestedLocalIp()
-
-    fun startAdbDiscovery() {
-        embeddedAdbManager.startDiscovery()
-        _actionMessage.value = "Scanning local Wireless Debugging mDNS services…"
-    }
-
-    fun stopAdbDiscovery() {
-        embeddedAdbManager.stopDiscovery()
-    }
-
-    fun pairWirelessAdb(host: String, pairingPort: Int, pairingCode: String) {
-        viewModelScope.launch {
-            val result = embeddedAdbManager.pair(host, pairingPort, pairingCode)
-            result.onSuccess { status ->
-                _actionMessage.value = status.diagnosticMessage
-            }.onFailure { err ->
-                _actionMessage.value = err.message ?: "Local ADB pairing failed."
-            }
-            _storageState.value = installRepository.resolveStorageState()
-        }
-    }
-
-    fun connectWirelessAdb(host: String, connectPort: Int) {
-        viewModelScope.launch {
-            val cleanHost = host.trim().ifBlank { embeddedAdbManager.suggestedLocalIp() }
-            preferencesRepository.setWirelessAdbEndpoint(cleanHost, connectPort)
-            val result = embeddedAdbManager.connect(cleanHost, connectPort)
-            result.onSuccess { status ->
-                _actionMessage.value = status.diagnosticMessage
-            }.onFailure { err ->
-                _actionMessage.value = err.message ?: "Local ADB connection failed."
-            }
-            _storageState.value = installRepository.resolveStorageState()
-        }
-    }
-
-    fun reconnectWirelessAdb() {
-        viewModelScope.launch {
-            val host = preferencesRepository.wirelessAdbHostFlow.first()
-            val port = preferencesRepository.wirelessAdbPortFlow.first()
-            val result = embeddedAdbManager.reconnect(host, port)
-            result.onSuccess { status ->
-                _actionMessage.value = status.diagnosticMessage
-            }.onFailure { err ->
-                _actionMessage.value = err.message ?: "Local ADB reconnect failed."
-            }
-            _storageState.value = installRepository.resolveStorageState()
-        }
-    }
-
-    fun testWirelessAdbAccess() {
-        viewModelScope.launch {
-            val report = withContext(Dispatchers.IO) {
-                embeddedAdbManager.refreshAccessProbe()
-            }
-            _storageState.value = installRepository.resolveStorageState()
-            _actionMessage.value = report.summary
-        }
-    }
-
-    fun disconnectWirelessAdb() {
-        viewModelScope.launch {
-            embeddedAdbManager.disconnect()
-            _storageState.value = installRepository.resolveStorageState()
-            _actionMessage.value = "Local ADB disconnected."
-        }
+        _actionMessage.value = "Shizuku disconnected."
     }
 
     fun testSafAccess() {
         viewModelScope.launch {
-            val status = installRepository.evaluateSafBackend()
+            val target = selectedGameTarget.value
+            val status = installRepository.evaluateSafBackend(target)
             _safStatus.value = status
-            _storageState.value = installRepository.resolveStorageState()
+            _storageState.value = installRepository.resolveStorageState(target)
+            _gameDestinations.value = installRepository.evaluateAllGameDestinations()
             _actionMessage.value = status.diagnosticMessage
         }
     }
@@ -344,18 +305,28 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
                 storageAccessHelper.takePersistablePermission(uri)
                 preferencesRepository.setSafTreeUri(uri.toString())
                 preferencesRepository.setStorageMode(StorageMode.SAF)
-                _safStatus.value = installRepository.evaluateSafBackend()
-                _storageState.value = installRepository.resolveStorageState()
-                _actionMessage.value = "SAF folder access granted and saved."
+                refreshStorageAndMetrics()
+                _actionMessage.value = "Folder access granted and saved."
             } catch (t: Throwable) {
                 _actionMessage.value = "Could not persist folder permission: ${t.message}"
             }
         }
     }
 
-    fun startInjection(hero: Hero, skin: Skin) {
+    fun requestInjectionConfirmation(hero: Hero, skin: Skin) {
+        _pendingConfirmation.value = hero to skin
+        refreshGameDestinations()
+    }
+
+    fun dismissInjectionConfirmation() {
+        _pendingConfirmation.value = null
+    }
+
+    fun confirmAndStartInjection() {
+        val pending = _pendingConfirmation.value ?: return
+        _pendingConfirmation.value = null
         _showInstallSheet.value = true
-        installRepository.startInjection(hero, skin)
+        installRepository.startInjection(pending.first, pending.second, selectedGameTarget.value)
     }
 
     fun openInstallSheet() {
@@ -436,7 +407,8 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
         _actionMessage.value = null
     }
 
-    fun suggestedSafInitialUri(): Uri = storageAccessHelper.buildSuggestedInitialUri()
+    fun suggestedSafInitialUri(): Uri =
+        storageAccessHelper.buildSuggestedInitialUri(selectedGameTarget.value)
 
     companion object {
         val Factory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {

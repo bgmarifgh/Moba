@@ -38,6 +38,46 @@ enum class PublicationStatus(val raw: String, val label: String) {
     }
 }
 
+enum class GameTarget(
+    val raw: String,
+    val displayName: String,
+    val shortLabel: String,
+    val packageName: String,
+    val fixedAssetsPath: String?
+) {
+    MOBA(
+        raw = "moba",
+        displayName = "Mobile Legends: Bang Bang (MOBA)",
+        shortLabel = "MLBB (MOBA)",
+        packageName = "com.mobiin.gp",
+        fixedAssetsPath = "/storage/emulated/0/Android/data/com.mobiin.gp/files/dragon2017/assets"
+    ),
+    MOBILE(
+        raw = "mobile",
+        displayName = "Mobile Legends: Bang Bang (Mobile)",
+        shortLabel = "MLBB (Mobile)",
+        packageName = "com.mobile.legends",
+        fixedAssetsPath = null
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): GameTarget =
+            entries.firstOrNull { it.raw.equals(raw, ignoreCase = true) } ?: MOBA
+
+        fun fromPackage(packageName: String?): GameTarget =
+            entries.firstOrNull { it.packageName.equals(packageName, ignoreCase = true) } ?: MOBA
+    }
+}
+
+data class GameDestinationStatus(
+    val target: GameTarget,
+    val isInstalled: Boolean = false,
+    val isAccessible: Boolean = false,
+    val verifiedAssetsPath: String? = null,
+    val availableBytes: Long = -1L,
+    val statusMessage: String = "Checking game destination…"
+)
+
 data class Hero(
     val id: String,
     val slug: String,
@@ -110,12 +150,10 @@ data class AppBackendConfig(
 
 enum class StorageMode(val raw: String, val label: String) {
     SHIZUKU("shizuku", "Shizuku"),
-    LOCAL_ADB("local_adb", "Local ADB"),
-    SAF("saf", "SAF");
+    SAF("saf", "Folder Access");
 
     companion object {
         fun fromRaw(raw: String?): StorageMode? {
-            if (raw.equals("wireless_adb", ignoreCase = true)) return LOCAL_ADB
             return entries.firstOrNull { it.raw.equals(raw, ignoreCase = true) }
         }
     }
@@ -125,11 +163,6 @@ enum class StorageDiagnosticErrorCode {
     SHIZUKU_NOT_RUNNING,
     SHIZUKU_PERMISSION_DENIED,
     SHIZUKU_USERSERVICE_FAILED,
-    WIRELESS_DEBUGGING_DISABLED,
-    PAIRING_FAILED,
-    PAIRING_CODE_INVALID_OR_EXPIRED,
-    ADB_CONNECTION_FAILED,
-    ADB_AUTH_REJECTED,
     GAME_DIRECTORY_MISSING,
     DIRECTORY_READABLE_NOT_WRITABLE,
     FILE_CREATION_BLOCKED,
@@ -150,8 +183,6 @@ enum class RecommendedBackendAction {
     NONE,
     RECONNECT_SHIZUKU,
     AUTHORIZE_SHIZUKU,
-    CONNECT_ADB,
-    PAIR_ADB,
     GRANT_SAF,
     OPEN_SETTINGS
 }
@@ -192,6 +223,7 @@ data class StorageDiagnosticReport(
     val availableBytes: Long = -1L,
     val errorCode: StorageDiagnosticErrorCode? = null,
     val summary: String = "",
+    val resolvedPath: String? = null,
     val verifiedAtMillis: Long = System.currentTimeMillis()
 ) {
     val allPassed: Boolean
@@ -202,13 +234,13 @@ data class StorageDiagnosticReport(
 }
 
 enum class ShizukuFailureCategory(val label: String) {
-    BINDER_UNAVAILABLE("Shizuku binder unavailable"),
+    BINDER_UNAVAILABLE("Shizuku unavailable"),
     PERMISSION_DENIED("Permission denied"),
-    USERSERVICE_LAUNCH_FAILURE("UserService launch failure"),
-    CLASS_NOT_FOUND("Class not found"),
-    AIDL_IBINDER_MISMATCH("AIDL/IBinder mismatch"),
-    CONSTRUCTOR_EXCEPTION("Constructor exception"),
-    BINDER_DISCONNECTED("Binder disconnected"),
+    USERSERVICE_LAUNCH_FAILURE("Service launch failure"),
+    CLASS_NOT_FOUND("Service component missing"),
+    AIDL_IBINDER_MISMATCH("Service interface mismatch"),
+    CONSTRUCTOR_EXCEPTION("Service initialization failure"),
+    BINDER_DISCONNECTED("Service disconnected"),
     CONNECTION_TIMEOUT("Connection timeout")
 }
 
@@ -228,6 +260,8 @@ data class ShizukuStatus(
     val shizukuServerVersion: Int = -1,
     val isConnecting: Boolean = false,
     val manuallyDisconnected: Boolean = false,
+    val targetPackage: String = GameTarget.MOBA.packageName,
+    val resolvedAssetsPath: String? = null,
     val lastErrorCode: StorageDiagnosticErrorCode? = null,
     val failureCategory: ShizukuFailureCategory? = null,
     val diagnosticReport: StorageDiagnosticReport? = null,
@@ -239,42 +273,6 @@ data class ShizukuStatus(
     val isFullyReady: Boolean
         get() = shizukuInstalled && shizukuRunning && permissionGranted &&
             userServiceConnected && gameDirectoryAccessible && writeTestPassed &&
-            readBackVerified && deleteTestPassed
-}
-
-data class WirelessAdbStatus(
-    val androidVersionSupported: Boolean = true,
-    val wirelessDebuggingLikelyDisabled: Boolean = false,
-    val isPaired: Boolean = false,
-    val isDiscovering: Boolean = false,
-    val isPairing: Boolean = false,
-    val isConnecting: Boolean = false,
-    val isConnected: Boolean = false,
-    val shellConnected: Boolean = false,
-    val discoveredPairHost: String? = null,
-    val discoveredPairPort: Int? = null,
-    val discoveredConnectHost: String? = null,
-    val discoveredConnectPort: Int? = null,
-    val activeHost: String? = null,
-    val activePort: Int? = null,
-    val adbUid: Int = -1,
-    val directoryExists: Boolean = false,
-    val directoryListable: Boolean = false,
-    val directoryReadable: Boolean = false,
-    val writeTestPassed: Boolean = false,
-    val readBackVerified: Boolean = false,
-    val deleteTestPassed: Boolean = false,
-    val availableTargetBytes: Long = -1L,
-    val manuallyDisconnected: Boolean = false,
-    val lastErrorCode: StorageDiagnosticErrorCode? = null,
-    val diagnosticReport: StorageDiagnosticReport? = null,
-    val diagnosticMessage: String = "Local ADB is not connected."
-) {
-    val gameDirectoryAccessible: Boolean
-        get() = isConnected && shellConnected && directoryExists && directoryListable && directoryReadable
-
-    val isFullyReady: Boolean
-        get() = isConnected && shellConnected && gameDirectoryAccessible && writeTestPassed &&
             readBackVerified && deleteTestPassed
 }
 
@@ -291,7 +289,7 @@ data class SafBackendStatus(
     val deleteTestPassed: Boolean = false,
     val availableTargetBytes: Long = -1L,
     val diagnosticReport: StorageDiagnosticReport? = null,
-    val diagnosticMessage: String = "No SAF folder permission granted."
+    val diagnosticMessage: String = "No folder permission granted."
 ) {
     val isFullyReady: Boolean
         get() = directoryExists && directoryListable && directoryReadable &&
@@ -316,7 +314,9 @@ sealed interface StorageAccessState {
     data class Granted(
         val locationLabel: String,
         val isGameInstalled: Boolean,
-        override val activeMode: StorageMode = StorageMode.SAF,
+        val targetGame: GameTarget = GameTarget.MOBA,
+        val verifiedDestinationPath: String = "",
+        override val activeMode: StorageMode = StorageMode.SHIZUKU,
         override val resolvedConcreteMode: StorageMode? = activeMode,
         val availableTargetBytes: Long = -1L,
         val diagnosticReport: StorageDiagnosticReport? = null
@@ -325,20 +325,20 @@ sealed interface StorageAccessState {
     data class NeedsPermission(
         val isGameInstalled: Boolean,
         val reason: String,
-        override val activeMode: StorageMode = StorageMode.SAF,
+        val targetGame: GameTarget = GameTarget.MOBA,
+        override val activeMode: StorageMode = StorageMode.SHIZUKU,
         override val resolvedConcreteMode: StorageMode? = null,
         val canAuthorizeShizuku: Boolean = false,
         val canConnectShizuku: Boolean = false,
-        val canConnectWirelessAdb: Boolean = false,
         val errorCode: StorageDiagnosticErrorCode? = null
     ) : StorageAccessState
 
     data class Error(
         val message: String,
-        override val activeMode: StorageMode = StorageMode.SAF,
+        val targetGame: GameTarget = GameTarget.MOBA,
+        override val activeMode: StorageMode = StorageMode.SHIZUKU,
         override val resolvedConcreteMode: StorageMode? = null,
         val canReconnectShizuku: Boolean = false,
-        val canReconnectWirelessAdb: Boolean = false,
         val errorCode: StorageDiagnosticErrorCode? = null
     ) : StorageAccessState
 }
@@ -363,17 +363,21 @@ data class InstallProgressState(
     val skinName: String = "",
     val heroName: String = "",
     val packageVersion: String = "",
+    val targetGame: GameTarget = GameTarget.MOBA,
+    val targetAssetsPath: String = "",
     val activeBackend: StorageMode? = null,
     val phase: InstallPhase = InstallPhase.IDLE,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val currentFileIndex: Int = 0,
     val totalFiles: Int = 0,
+    val copiedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val failedCount: Int = 0,
     val statusDetail: String = "",
     val errorMessage: String? = null,
     val failureDiagnostics: InstallFailureDiagnostics? = null,
-    val detectedFolders: Set<String> = emptySet(),
-    val missingFolders: Set<String> = emptySet()
+    val detectedFolders: Set<String> = emptySet()
 ) {
     val isRunning: Boolean
         get() = phase in setOf(

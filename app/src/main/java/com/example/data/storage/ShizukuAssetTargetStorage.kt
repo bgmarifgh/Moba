@@ -2,9 +2,10 @@ package com.example.data.storage
 
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
-import com.example.core.model.AppBackendConfig
+import com.example.core.model.GameTarget
+import com.example.core.model.StorageDiagnosticReport
+import com.example.core.model.StorageMode
 import com.example.data.shizuku.ShizukuDisconnectedException
-import com.example.data.shizuku.ShizukuFileUserService
 import com.example.data.shizuku.ShizukuServiceClient
 import com.example.shizuku.IShizukuFileService
 import java.io.IOException
@@ -17,7 +18,9 @@ import java.util.UUID
  * Uses ParcelFileDescriptor pipes for large file streaming (never byte[] over Binder).
  */
 class ShizukuAssetTargetStorage(
-    private val shizukuClient: ShizukuServiceClient
+    private val shizukuClient: ShizukuServiceClient,
+    private val targetGame: GameTarget = GameTarget.MOBA,
+    private val verifiedRootPath: String? = null
 ) : AssetTargetStorage {
 
     private inline fun <T> withService(block: (IShizukuFileService) -> T): T {
@@ -69,16 +72,16 @@ class ShizukuAssetTargetStorage(
 
     override fun hasWriteAccess(): Boolean {
         return try {
-            shizukuClient.refreshAccessProbe().isFullyReady
+            shizukuClient.refreshAccessProbe(targetGame).isFullyReady
         } catch (_: Throwable) {
             false
         }
     }
 
-    override fun runDiagnostics(): com.example.core.model.StorageDiagnosticReport {
-        val status = shizukuClient.refreshAccessProbe()
+    override fun runDiagnostics(): StorageDiagnosticReport {
+        val status = shizukuClient.refreshAccessProbe(targetGame)
         return status.diagnosticReport ?: StorageProbeRunner.runEndToEndProbe(
-            backend = com.example.core.model.StorageMode.SHIZUKU,
+            backend = StorageMode.SHIZUKU,
             storage = this,
             connectionOk = false,
             connectionDetail = status.diagnosticMessage,
@@ -86,7 +89,11 @@ class ShizukuAssetTargetStorage(
         )
     }
 
-    override fun describeRoot(): String = AppBackendConfig.TARGET_ASSETS_RELATIVE_DISPLAY
+    override fun describeRoot(): String =
+        verifiedRootPath?.takeIf { it.isNotBlank() }
+            ?: shizukuClient.currentStatus().resolvedAssetsPath
+            ?: targetGame.fixedAssetsPath
+            ?: targetGame.packageName
 
     override fun listEntries(relativeDir: String): List<String> = withService { service ->
         service.listEntries(relativeDir) ?: emptyList()
@@ -97,7 +104,7 @@ class ShizukuAssetTargetStorage(
     }
 
     fun verifyAccessDiagnostics(): String {
-        val status = shizukuClient.refreshAccessProbe()
+        val status = shizukuClient.refreshAccessProbe(targetGame)
         return status.diagnosticMessage
     }
 

@@ -178,11 +178,12 @@ fun MySkinsScreen(
                 )
             }
         } else {
-            items(installedSkins, key = { it.skinId }) { item ->
+            items(installedSkins, key = { "${it.targetPackage}_${it.skinId}" }) { item ->
                 val dateText = remember(item.installedAtMillis) {
                     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
                         .format(Date(item.installedAtMillis))
                 }
+                val gameEdition = com.example.core.model.GameTarget.fromPackage(item.targetPackage)
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onOpenHero(item.heroId) }
@@ -217,7 +218,7 @@ fun MySkinsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${item.heroName} • v${item.packageVersion}",
+                                    text = "${item.heroName} • v${item.packageVersion} • ${gameEdition.shortLabel}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSilver
                                 )

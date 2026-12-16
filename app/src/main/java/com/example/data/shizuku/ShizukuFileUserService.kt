@@ -47,6 +47,8 @@ class ShizukuFileUserService internal constructor(
         const val KEY_AVAILABLE_BYTES = ShizukuSafeFileEngine.KEY_AVAILABLE_BYTES
         const val KEY_UID = ShizukuSafeFileEngine.KEY_UID
         const val KEY_DIAGNOSTIC = ShizukuSafeFileEngine.KEY_DIAGNOSTIC
+        const val KEY_RESOLVED_PATH = ShizukuSafeFileEngine.KEY_RESOLVED_PATH
+        const val KEY_DETECTED_PACKAGE = ShizukuSafeFileEngine.KEY_DETECTED_PACKAGE
 
         const val KEY_PROCESS_STATUS = ShizukuSafeFileEngine.KEY_PROCESS_STATUS
         const val KEY_PROCESS_DETAIL = ShizukuSafeFileEngine.KEY_PROCESS_DETAIL
@@ -61,6 +63,12 @@ class ShizukuFileUserService internal constructor(
     }
 
     override fun verifyTargetAccess(): Bundle = engine.verifyTargetAccessBundle()
+
+    override fun verifyTargetAccessForPackage(packageName: String): Bundle =
+        engine.verifyTargetAccessForPackageBundle(packageName)
+
+    override fun inspectGameDestination(packageName: String): Bundle =
+        engine.inspectGameDestinationBundle(packageName)
 
     override fun exists(relativePath: String): Boolean = engine.exists(relativePath)
 

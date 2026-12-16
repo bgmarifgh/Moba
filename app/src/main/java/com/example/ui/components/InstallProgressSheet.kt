@@ -2,11 +2,14 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,9 +18,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -43,9 +49,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.rounded.Build
 import com.example.core.model.InstallFailureDiagnostics
 import com.example.core.model.InstallPhase
 import com.example.core.model.InstallProgressState
@@ -56,12 +59,11 @@ import com.example.ui.theme.CrimsonAccent
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.GraphiteElevated
-import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.HairlineBorderStrong
 import com.example.ui.theme.TextPureWhite
 import com.example.ui.theme.TextSilver
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun InstallProgressSheet(
     state: InstallProgressState,
@@ -109,7 +111,7 @@ fun InstallProgressSheet(
                     )
                     val backendSuffix = state.activeBackend?.let { " • ${it.label}" } ?: ""
                     Text(
-                        text = "${state.heroName} • v${state.packageVersion}$backendSuffix",
+                        text = "${state.heroName} • v${state.packageVersion} • ${state.targetGame.shortLabel}$backendSuffix",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSilver
                     )
@@ -128,9 +130,19 @@ fun InstallProgressSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            if (state.targetAssetsPath.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Destination (${state.targetGame.packageName}): ${state.targetAssetsPath}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSilver,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-            // Status Card
+            Spacer(modifier = Modifier.height(16.dp))
+
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
                 accentGlow = state.isRunning || state.phase == InstallPhase.COMPLETED
@@ -216,17 +228,51 @@ fun InstallProgressSheet(
                     }
 
                     AnimatedVisibility(visible = state.detectedFolders.isNotEmpty()) {
-                        Column(modifier = Modifier.padding(top = 12.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("UI", "Audio", "Art").forEach { folder ->
-                                    val found = folder in state.detectedFolders
+                        Column(
+                            modifier = Modifier.padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Detected Archive Folders",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSilver
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                state.detectedFolders.sorted().forEach { folder ->
                                     StatusBadge(
-                                        text = if (found) "$folder ✓" else "$folder —",
-                                        containerColor = if (found) EmeraldSuccess else TextSilver.copy(alpha = 0.35f),
-                                        contentColor = if (found) EmeraldSuccess else TextSilver
+                                        text = "$folder ✓",
+                                        containerColor = EmeraldSuccess,
+                                        contentColor = EmeraldSuccess
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (state.phase == InstallPhase.COMPLETED) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StatusBadge(
+                                text = "Copied: ${state.copiedCount}",
+                                containerColor = EmeraldSuccess,
+                                contentColor = EmeraldSuccess
+                            )
+                            StatusBadge(
+                                text = "Skipped: ${state.skippedCount}",
+                                containerColor = TextSilver,
+                                contentColor = TextSilver
+                            )
+                            StatusBadge(
+                                text = "Failed: ${state.failedCount}",
+                                containerColor = if (state.failedCount > 0) ErrorRed else EmeraldSuccess,
+                                contentColor = if (state.failedCount > 0) ErrorRed else EmeraldSuccess
+                            )
                         }
                     }
 
@@ -256,7 +302,6 @@ fun InstallProgressSheet(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Action Buttons
             when {
                 state.isRunning -> {
                     OutlinedButton(
@@ -266,11 +311,11 @@ fun InstallProgressSheet(
                             .height(50.dp)
                             .testTag("cancel_install_button"),
                         shape = RoundedCornerShape(16.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorderStrong),
+                        border = BorderStroke(1.dp, HairlineBorderStrong),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPureWhite)
                     ) {
                         Text(
-                            text = "Cancel Installation",
+                            text = "Cancel Injection",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -282,9 +327,7 @@ fun InstallProgressSheet(
                     val actionLabel = when (action) {
                         RecommendedBackendAction.RECONNECT_SHIZUKU -> "Reconnect Shizuku"
                         RecommendedBackendAction.AUTHORIZE_SHIZUKU -> "Authorize Shizuku"
-                        RecommendedBackendAction.CONNECT_ADB -> "Connect ADB"
-                        RecommendedBackendAction.PAIR_ADB -> "Pair ADB"
-                        RecommendedBackendAction.GRANT_SAF -> "Grant SAF"
+                        RecommendedBackendAction.GRANT_SAF -> "Grant Access"
                         RecommendedBackendAction.OPEN_SETTINGS -> "Storage Settings"
                         RecommendedBackendAction.NONE -> null
                     }
@@ -301,7 +344,7 @@ fun InstallProgressSheet(
                                     .height(50.dp)
                                     .testTag("grant_access_from_sheet"),
                                 shape = RoundedCornerShape(16.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, CrimsonAccent),
+                                border = BorderStroke(1.dp, CrimsonAccent),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPureWhite)
                             ) {
                                 Icon(
@@ -403,15 +446,15 @@ private fun FailureDiagnosticsBlock(diagnostics: InstallFailureDiagnostics) {
 
 private fun phaseTitle(phase: InstallPhase): String = when (phase) {
     InstallPhase.IDLE -> "Ready"
-    InstallPhase.VERIFYING_PACKAGE -> "Checking Package Compatibility"
-    InstallPhase.AUTHORIZING_DOWNLOAD -> "Authorizing Signed Download"
-    InstallPhase.DOWNLOADING -> "Downloading ZIP Package"
-    InstallPhase.VERIFYING_CHECKSUM -> "Verifying SHA-256 Checksum"
-    InstallPhase.VALIDATING_ZIP -> "Validating Archive Structure"
+    InstallPhase.VERIFYING_PACKAGE -> "Checking Target & Package"
+    InstallPhase.AUTHORIZING_DOWNLOAD -> "Preparing Package Download"
+    InstallPhase.DOWNLOADING -> "Downloading Skin Package"
+    InstallPhase.VERIFYING_CHECKSUM -> "Verifying Package Integrity"
+    InstallPhase.VALIDATING_ZIP -> "Inspecting Archive Contents"
     InstallPhase.BACKING_UP -> "Backing Up Original Assets"
-    InstallPhase.EXTRACTING -> "Installing Skin Assets"
+    InstallPhase.EXTRACTING -> "Injecting Skin Assets"
     InstallPhase.VERIFYING_FILES -> "Verifying Target Files"
-    InstallPhase.COMPLETED -> "Skin Installed & Verified"
-    InstallPhase.FAILED -> "Installation Failed"
-    InstallPhase.CANCELLED -> "Installation Cancelled"
+    InstallPhase.COMPLETED -> "Skin Injected & Verified"
+    InstallPhase.FAILED -> "Injection Failed"
+    InstallPhase.CANCELLED -> "Injection Cancelled"
 }

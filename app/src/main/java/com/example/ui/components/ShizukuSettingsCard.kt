@@ -119,7 +119,7 @@ fun ShizukuSettingsCard(
                     failText = "Unauthorized"
                 )
                 ShizukuStatusRow(
-                    label = "UserService connected",
+                    label = "File service connected",
                     ok = status.userServiceConnected,
                     okText = when (status.serviceUid) {
                         0 -> "Connected (Root UID 0)"
@@ -139,7 +139,7 @@ fun ShizukuSettingsCard(
                     failText = if (!status.userServiceConnected) "Pending Connection" else "Inaccessible"
                 )
                 ShizukuStatusRow(
-                    label = "Actual write test passed",
+                    label = "Write test passed",
                     ok = status.writeTestPassed,
                     okText = "Passed",
                     failText = if (!status.userServiceConnected) "Pending Connection" else "Failed"
@@ -166,6 +166,10 @@ fun ShizukuSettingsCard(
                         }
                     }
                     append(status.diagnosticMessage)
+                    append("\nTarget package: ${status.targetPackage}")
+                    if (!status.resolvedAssetsPath.isNullOrBlank()) {
+                        append("\nVerified path: ${status.resolvedAssetsPath}")
+                    }
                     if (status.shizukuServerVersion > 0 && !status.userServiceConnected) {
                         append("\nShizuku server API: v${status.shizukuServerVersion}")
                     }

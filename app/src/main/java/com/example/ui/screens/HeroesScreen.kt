@@ -185,8 +185,8 @@ fun HeroesScreen(
             CatalogueStatus.NotConfigured -> {
                 EmptyStatePanel(
                     icon = Icons.Rounded.CloudOff,
-                    title = "Supabase Not Configured",
-                    message = "This APK build is missing valid BuildConfig credentials for SUPABASE_URL or SUPABASE_ANON_KEY. Rebuild with valid GitHub Actions secrets or .env values.",
+                    title = "Catalogue Unavailable",
+                    message = "The hero and skin catalogue is currently offline. Check your connection or try refreshing again.",
                     actionLabel = "Retry",
                     onActionClick = onRefresh
                 )
@@ -195,7 +195,7 @@ fun HeroesScreen(
             is CatalogueStatus.Error -> {
                 EmptyStatePanel(
                     icon = Icons.Rounded.CloudOff,
-                    title = "Catalogue Load Error",
+                    title = "Unable to Load Heroes",
                     message = status.message,
                     actionLabel = "Retry",
                     onActionClick = onRefresh
@@ -210,7 +210,7 @@ fun HeroesScreen(
                         message = if (searchQuery.isNotBlank() || selectedRole != null) {
                             "No published heroes match the selected role or search filter."
                         } else {
-                            "No published heroes exist in your Supabase catalogue yet."
+                            "No published heroes are available in the catalogue right now."
                         }
                     )
                 } else {

@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
 import android.provider.DocumentsContract
+import com.example.core.model.GameTarget
+import com.example.core.model.StorageDiagnosticErrorCode
 import com.example.core.model.StorageDiagnosticReport
 import com.example.core.model.StorageMode
 import java.io.File
@@ -14,6 +16,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.ArrayDeque
 
 interface AssetTargetStorage {
     fun exists(relativePath: String): Boolean
@@ -122,13 +125,13 @@ class DirectoryAssetTargetStorage(private val rootDir: File) : AssetTargetStorag
 }
 
 /**
- * Android 10+ Storage Access Framework (SAF) implementation using DocumentsContract & ContentResolver.
- * Automatically normalizes granted root folders (e.g. com.mobiin.gp, files, dragon2017, or assets)
- * so writes always target .../dragon2017/assets/{UI,Audio,Art}/...
+ * Android Folder Access implementation using DocumentsContract & ContentResolver.
+ * Supports both Mobile Legends (MOBA) fixed path normalization and Mobile Legends (Mobile) dynamic discovery.
  */
 class SafAssetTargetStorage(
     private val context: Context,
-    private val treeUri: Uri
+    private val treeUri: Uri,
+    private val targetGame: GameTarget = GameTarget.MOBA
 ) : AssetTargetStorage {
 
     private val resolver: ContentResolver = context.contentResolver
@@ -146,24 +149,74 @@ class SafAssetTargetStorage(
         resolvedAssetsDocId?.let { return it }
         val treeRootId = DocumentsContract.getTreeDocumentId(treeUri)
         val lower = treeRootId.lowercase()
-        val extraSegments = when {
-            lower.endsWith("/dragon2017/assets") || lower.endsWith(":dragon2017/assets") -> emptyList()
-            lower.endsWith("/assets") -> emptyList()
-            lower.endsWith("/dragon2017") -> listOf("assets")
-            lower.endsWith("/files") -> listOf("dragon2017", "assets")
-            lower.endsWith("/com.mobiin.gp") -> listOf("files", "dragon2017", "assets")
-            else -> emptyList()
+
+        val resolvedId = if (targetGame == GameTarget.MOBA) {
+            val extraSegments = when {
+                lower.endsWith("/dragon2017/assets") || lower.endsWith(":dragon2017/assets") -> emptyList()
+                lower.endsWith("/assets") -> emptyList()
+                lower.endsWith("/dragon2017") -> listOf("assets")
+                lower.endsWith("/files") -> listOf("dragon2017", "assets")
+                lower.endsWith("/com.mobiin.gp") -> listOf("files", "dragon2017", "assets")
+                else -> emptyList()
+            }
+            var currentId = treeRootId
+            for (segment in extraSegments) {
+                currentId = getOrCreateChildDir(currentId, segment)
+            }
+            currentId
+        } else {
+            discoverMobileAssetsDocId(treeRootId, lower)
+                ?: throw ClassifiedStorageException(
+                    StorageDiagnosticErrorCode.GAME_DIRECTORY_MISSING,
+                    "Could not detect an accessible assets folder for ${targetGame.displayName} inside the granted folder.",
+                    "Folder Access Target Detection"
+                )
         }
-        var currentId = treeRootId
-        for (segment in extraSegments) {
-            currentId = getOrCreateChildDir(currentId, segment)
-        }
-        resolvedAssetsDocId = currentId
-        directoryDocIdCache[""] = currentId
-        return currentId
+
+        resolvedAssetsDocId = resolvedId
+        directoryDocIdCache[""] = resolvedId
+        return resolvedId
     }
 
-    private fun queryChild(parentDocId: String, name: String): DocChild? {
+    private fun discoverMobileAssetsDocId(treeRootId: String, lowerTreeRoot: String): String? {
+        if (lowerTreeRoot.endsWith("/assets") || lowerTreeRoot.endsWith(":assets")) {
+            return treeRootId
+        }
+        val recognized = setOf("art", "audio", "ui", "astclnpacl", "document", "version", "assetbundles", "comlibs")
+        val ignored = setOf("cache", "code_cache", "il2cpp", "shared_prefs", "unityshadercache", "no_backup", "lib")
+
+        data class Candidate(val docId: String, val depth: Int, val score: Int)
+        val candidates = mutableListOf<Candidate>()
+        val queue = ArrayDeque<Pair<String, Int>>()
+        queue.add(treeRootId to 0)
+
+        while (queue.isNotEmpty()) {
+            val (docId, depth) = queue.removeFirst()
+            val children = listChildren(docId).filter { it.mimeType == DocumentsContract.Document.MIME_TYPE_DIR }
+            val matchCount = children.count { it.displayName.lowercase() in recognized }
+            val folderName = docId.substringAfterLast('/').substringAfterLast(':').lowercase()
+
+            if ((folderName == "assets" && depth > 0) || matchCount >= 2) {
+                var score = 0
+                if (folderName == "assets") score += 100
+                score += matchCount * 25
+                score -= depth * 5
+                candidates.add(Candidate(docId, depth, score))
+            }
+
+            if (depth < 4) {
+                for (child in children) {
+                    if (child.displayName.lowercase() !in ignored) {
+                        queue.add(child.documentId to (depth + 1))
+                    }
+                }
+            }
+        }
+        return candidates.maxWithOrNull(compareBy<Candidate> { it.score }.thenByDescending { -it.depth })?.docId
+    }
+
+    private fun listChildren(parentDocId: String): List<DocChild> {
+        val out = mutableListOf<DocChild>()
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -177,16 +230,18 @@ class SafAssetTargetStorage(
             val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
             val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
             while (cursor.moveToNext()) {
-                val childName = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                if (childName == name) {
-                    val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
-                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
-                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
-                    return DocChild(docId, childName, mime, size)
-                }
+                val childName = if (nameIdx >= 0) cursor.getString(nameIdx) else continue
+                val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
+                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+                out.add(DocChild(docId, childName, mime, size))
             }
         }
-        return null
+        return out
+    }
+
+    private fun queryChild(parentDocId: String, name: String): DocChild? {
+        return listChildren(parentDocId).firstOrNull { it.displayName == name }
     }
 
     private fun getOrCreateChildDir(parentDocId: String, dirName: String): String {

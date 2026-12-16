@@ -10,8 +10,10 @@ import android.os.IBinder
 import android.os.RemoteException
 import android.util.Log
 import com.example.BuildConfig
+import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameProcessCheckResult
 import com.example.core.model.GameProcessState
+import com.example.core.model.GameTarget
 import com.example.core.model.ShizukuFailureCategory
 import com.example.core.model.ShizukuStatus
 import com.example.core.model.StorageCheckResult
@@ -51,7 +53,9 @@ interface ShizukuServiceClient {
     fun currentStatus(): ShizukuStatus
     fun isServiceConnected(): Boolean
     fun requireService(): IShizukuFileService
-    fun refreshAccessProbe(): ShizukuStatus
+    fun setSelectedTargetGame(target: GameTarget)
+    fun refreshAccessProbe(target: GameTarget = GameTarget.MOBA): ShizukuStatus
+    fun inspectGameDestination(target: GameTarget, isInstalled: Boolean): GameDestinationStatus
     fun checkTargetGameRunning(packageName: String): GameProcessCheckResult
     fun onBinderFailure(error: Throwable)
 }
@@ -73,6 +77,9 @@ class ShizukuManager(
 
     private val _statusFlow = MutableStateFlow(ShizukuStatus())
     override val statusFlow: StateFlow<ShizukuStatus> = _statusFlow.asStateFlow()
+
+    @Volatile
+    private var selectedTargetGame: GameTarget = GameTarget.MOBA
 
     @Volatile
     private var fileService: IShizukuFileService? = null
@@ -119,7 +126,7 @@ class ShizukuManager(
         pendingBindDeferred?.completeExceptionally(
             ShizukuBinderContractException(
                 ShizukuFailureCategory.BINDER_DISCONNECTED,
-                "Shizuku main binder stopped or restarted."
+                "Shizuku service stopped or restarted."
             )
         )
         updateStatusFromEnvironment(
@@ -164,6 +171,18 @@ class ShizukuManager(
 
     override fun currentStatus(): ShizukuStatus = _statusFlow.value
 
+    override fun setSelectedTargetGame(target: GameTarget) {
+        selectedTargetGame = target
+        _statusFlow.value = _statusFlow.value.copy(
+            targetPackage = target.packageName,
+            resolvedAssetsPath = if (_statusFlow.value.targetPackage == target.packageName) {
+                _statusFlow.value.resolvedAssetsPath
+            } else {
+                target.fixedAssetsPath
+            }
+        )
+    }
+
     override fun isServiceConnected(): Boolean {
         val svc = fileService ?: return false
         return runCatching { svc.asBinder().pingBinder() }.getOrDefault(false)
@@ -175,7 +194,7 @@ class ShizukuManager(
             fileService = null
             needsCleanUnbind = true
             throw ShizukuDisconnectedException(
-                "Shizuku UserService is not connected. Reconnect Shizuku in Settings and retry."
+                "Shizuku file service is not connected. Reconnect Shizuku in Settings and retry."
             )
         }
         return svc
@@ -254,15 +273,15 @@ class ShizukuManager(
         if (running && permitted && !manuallyDisconnected && !isServiceConnected()) {
             connectAndVerify()
         } else if (isServiceConnected()) {
-            refreshAccessProbe()
+            refreshAccessProbe(selectedTargetGame)
         } else {
             updateStatusFromEnvironment(
                 diagnosticOverride = when {
                     !installed -> "Shizuku app is not installed."
-                    !running -> "Shizuku service is not running. Start Shizuku via Wireless Debugging or ADB."
+                    !running -> "Shizuku service is not running. Start Shizuku and retry."
                     !permitted -> "bgminject is not authorized in Shizuku. Tap Authorize Shizuku."
-                    manuallyDisconnected -> "Shizuku UserService disconnected. Tap Connect Shizuku."
-                    else -> "Ready to connect Shizuku UserService."
+                    manuallyDisconnected -> "Shizuku file service disconnected. Tap Connect Shizuku."
+                    else -> "Ready to connect Shizuku."
                 },
                 failureCategoryOverride = when {
                     !installed || !running -> ShizukuFailureCategory.BINDER_UNAVAILABLE
@@ -286,7 +305,7 @@ class ShizukuManager(
                 activeConnection = null
                 return@withLock updateStatusFromEnvironment(
                     diagnosticOverride = if (installed) {
-                        "Shizuku binder unavailable. Open Shizuku and start the service first."
+                        "Shizuku service unavailable. Open Shizuku and start the service first."
                     } else {
                         "Shizuku is not installed on this device."
                     },
@@ -304,7 +323,7 @@ class ShizukuManager(
             }
 
             if (isServiceConnected()) {
-                return@withLock refreshAccessProbe()
+                return@withLock refreshAccessProbe(selectedTargetGame)
             }
 
             val contractFailure = validateUserServiceContract()
@@ -323,11 +342,11 @@ class ShizukuManager(
                 shizukuServerVersion = serverVer,
                 isConnecting = true,
                 manuallyDisconnected = false,
+                targetPackage = selectedTargetGame.packageName,
                 failureCategory = null,
-                diagnosticMessage = "Connecting Shizuku UserService (Shizuku API v$serverVer, tag=$USER_SERVICE_TAG)…"
+                diagnosticMessage = "Connecting Shizuku file service (v$serverVer)…"
             )
 
-            // Clean up any stale or wedged ServiceConnection before initiating a fresh bind attempt
             val priorConnection = activeConnection
             if (priorConnection != null || needsCleanUnbind) {
                 withContext(Dispatchers.Main.immediate) {
@@ -356,7 +375,7 @@ class ShizukuManager(
                         attemptDeferred.completeExceptionally(
                             ShizukuBinderContractException(
                                 ShizukuFailureCategory.USERSERVICE_LAUNCH_FAILURE,
-                                "Shizuku returned a null IBinder for ${name?.className ?: USER_SERVICE_TAG}."
+                                "Shizuku returned a null binder for ${name?.className ?: USER_SERVICE_TAG}."
                             )
                         )
                         return
@@ -365,7 +384,7 @@ class ShizukuManager(
                         attemptDeferred.completeExceptionally(
                             ShizukuBinderContractException(
                                 ShizukuFailureCategory.BINDER_DISCONNECTED,
-                                "UserService binder failed initial pingBinder()."
+                                "Shizuku file service failed initial ping check."
                             )
                         )
                         return
@@ -375,7 +394,7 @@ class ShizukuManager(
                         attemptDeferred.completeExceptionally(
                             ShizukuBinderContractException(
                                 ShizukuFailureCategory.AIDL_IBINDER_MISMATCH,
-                                "AIDL mismatch: expected ${IShizukuFileService.DESCRIPTOR}, got $descriptor."
+                                "Service interface mismatch: expected ${IShizukuFileService.DESCRIPTOR}, got $descriptor."
                             )
                         )
                         return
@@ -385,7 +404,7 @@ class ShizukuManager(
                         attemptDeferred.completeExceptionally(
                             ShizukuBinderContractException(
                                 ShizukuFailureCategory.AIDL_IBINDER_MISMATCH,
-                                "Stub.asInterface() returned null for ${IShizukuFileService.DESCRIPTOR}."
+                                "Unable to bind IShizukuFileService interface."
                             )
                         )
                         return
@@ -412,15 +431,15 @@ class ShizukuManager(
                         attemptDeferred.completeExceptionally(
                             ShizukuBinderContractException(
                                 ShizukuFailureCategory.BINDER_DISCONNECTED,
-                                "UserService process exited or disconnected during startup."
+                                "Shizuku file service stopped or disconnected during startup."
                             )
                         )
                     } else if (isCurrent) {
                         updateStatusFromEnvironment(
                             diagnosticOverride = if (manuallyDisconnected) {
-                                "Shizuku UserService disconnected by user."
+                                "Shizuku file service disconnected by user."
                             } else {
-                                "Shizuku UserService binder disconnected. Tap Connect Shizuku to reconnect."
+                                "Shizuku file service disconnected. Tap Connect Shizuku to reconnect."
                             },
                             failureCategoryOverride = if (manuallyDisconnected) null else ShizukuFailureCategory.BINDER_DISCONNECTED
                         )
@@ -447,17 +466,17 @@ class ShizukuManager(
                         ShizukuFailureCategory.CONNECTION_TIMEOUT
                     }
                     val msg = if (!stillRunning) {
-                        "Shizuku binder disconnected while starting UserService. Restart Shizuku and retry."
+                        "Shizuku stopped while starting file service. Restart Shizuku and retry."
                     } else {
                         "Connection timeout (${BIND_TIMEOUT_MS / 1000}s): Shizuku v$serverVer is running & authorized, " +
-                            "but :shizuku_fs did not return a binder. On MIUI/HyperOS, disable Battery Saver / enable Autostart for both Shizuku and bgminject, or restart Shizuku."
+                            "but the file service did not respond. Disable Battery Saver / enable Autostart for Shizuku and bgminject, or restart Shizuku."
                     }
                     updateStatusFromEnvironment(
                         diagnosticOverride = msg,
                         failureCategoryOverride = category
                     )
                 } else {
-                    refreshAccessProbe()
+                    refreshAccessProbe(selectedTargetGame)
                 }
             } catch (t: Throwable) {
                 runCatching { Log.e(TAG, "Shizuku bindUserService error: ${t.message}", t) }
@@ -502,22 +521,22 @@ class ShizukuManager(
             Class.forName(className)
         } catch (e: ClassNotFoundException) {
             return ShizukuFailureCategory.CLASS_NOT_FOUND to
-                "UserService class '$className' was not found (check R8/ProGuard keep rules)."
+                "Service class '$className' was not found."
         } catch (t: Throwable) {
             return ShizukuFailureCategory.CLASS_NOT_FOUND to
-                "Unable to load UserService class '$className': ${t.message ?: t.javaClass.simpleName}"
+                "Unable to load service class '$className': ${t.message ?: t.javaClass.simpleName}"
         }
 
         if (!IBinder::class.java.isAssignableFrom(cls) ||
             !IShizukuFileService.Stub::class.java.isAssignableFrom(cls)
         ) {
             return ShizukuFailureCategory.AIDL_IBINDER_MISMATCH to
-                "${cls.simpleName} does not extend IShizukuFileService.Stub / IBinder."
+                "${cls.simpleName} does not implement IShizukuFileService.Stub."
         }
 
         if (IShizukuFileService.DESCRIPTOR.isBlank()) {
             return ShizukuFailureCategory.AIDL_IBINDER_MISMATCH to
-                "IShizukuFileService AIDL descriptor is missing."
+                "IShizukuFileService descriptor is missing."
         }
 
         val hasNoArg = runCatching { cls.getConstructor() }.isSuccess
@@ -544,27 +563,27 @@ class ShizukuManager(
 
             t is ClassNotFoundException || cause is ClassNotFoundException ->
                 ShizukuFailureCategory.CLASS_NOT_FOUND to
-                    (msg.ifBlank { "Shizuku UserService class not found." })
+                    (msg.ifBlank { "Shizuku service class not found." })
 
             t is NoSuchMethodException || cause is NoSuchMethodException ||
                 t is InstantiationException || cause is InstantiationException ||
                 msg.contains("InvocationTarget", ignoreCase = true) ->
                 ShizukuFailureCategory.CONSTRUCTOR_EXCEPTION to
-                    (msg.ifBlank { "Failed to invoke Shizuku UserService constructor." })
+                    (msg.ifBlank { "Failed to initialize Shizuku service." })
 
             msg.contains("AIDL", ignoreCase = true) ||
                 msg.contains("IBinder", ignoreCase = true) ||
                 msg.contains("descriptor", ignoreCase = true) ->
                 ShizukuFailureCategory.AIDL_IBINDER_MISMATCH to
-                    (msg.ifBlank { "AIDL/IBinder interface mismatch." })
+                    (msg.ifBlank { "Service interface mismatch." })
 
             t is IllegalStateException && msg.contains("binder", ignoreCase = true) ->
                 ShizukuFailureCategory.BINDER_UNAVAILABLE to
-                    "Shizuku binder has not been received yet."
+                    "Shizuku service has not been received yet."
 
             t is RemoteException || cause is RemoteException || t is ShizukuDisconnectedException ->
                 ShizukuFailureCategory.BINDER_DISCONNECTED to
-                    (msg.ifBlank { "Shizuku binder disconnected during bind." })
+                    (msg.ifBlank { "Shizuku service disconnected during connection." })
 
             else ->
                 ShizukuFailureCategory.USERSERVICE_LAUNCH_FAILURE to
@@ -591,10 +610,11 @@ class ShizukuManager(
                 }
             }
         }
-        updateStatusFromEnvironment("Shizuku UserService disconnected.", failureCategoryOverride = null)
+        updateStatusFromEnvironment("Shizuku file service disconnected.", failureCategoryOverride = null)
     }
 
-    override fun refreshAccessProbe(): ShizukuStatus {
+    override fun refreshAccessProbe(target: GameTarget): ShizukuStatus {
+        selectedTargetGame = target
         val installed = isShizukuAppInstalled()
         val running = isShizukuRunning()
         val permitted = hasShizukuPermission()
@@ -615,7 +635,7 @@ class ShizukuManager(
         }
 
         return try {
-            val bundle = svc.verifyTargetAccess()
+            val bundle = svc.verifyTargetAccessForPackage(target.packageName)
             val exists = bundle.getBoolean(ShizukuFileUserService.KEY_EXISTS, false)
             val listable = bundle.getBoolean(ShizukuFileUserService.KEY_LISTABLE, false)
             val readable = bundle.getBoolean(ShizukuFileUserService.KEY_READABLE, false)
@@ -625,6 +645,8 @@ class ShizukuManager(
             val avail = bundle.getLong(ShizukuFileUserService.KEY_AVAILABLE_BYTES, 0L)
             val uid = bundle.getInt(ShizukuFileUserService.KEY_UID, -1)
             val diag = bundle.getString(ShizukuFileUserService.KEY_DIAGNOSTIC).orEmpty()
+            val resolvedPath = bundle.getString(ShizukuFileUserService.KEY_RESOLVED_PATH)
+                ?.takeIf { it.isNotBlank() }
 
             val errCode = when {
                 !exists -> StorageDiagnosticErrorCode.GAME_DIRECTORY_MISSING
@@ -643,9 +665,14 @@ class ShizukuManager(
             val report = StorageDiagnosticReport(
                 backend = StorageMode.SHIZUKU,
                 steps = listOf(
-                    StorageCheckResult(StorageCheckStep.CONNECTION, true, "UserService connected ($uidLabel)"),
-                    StorageCheckResult(StorageCheckStep.DIRECTORY_EXISTS, exists, if (exists) "Directory exists." else "Target game directory missing."),
-                    StorageCheckResult(StorageCheckStep.DIRECTORY_LISTABLE, listable, if (listable) "Directory listing succeeded." else "Listing denied."),
+                    StorageCheckResult(StorageCheckStep.CONNECTION, true, "Shizuku connected ($uidLabel)"),
+                    StorageCheckResult(
+                        StorageCheckStep.DIRECTORY_EXISTS,
+                        exists,
+                        if (exists) "Verified path: ${resolvedPath ?: target.fixedAssetsPath ?: target.packageName}"
+                        else diag.ifBlank { "Target game directory missing for ${target.displayName}." }
+                    ),
+                    StorageCheckResult(StorageCheckStep.DIRECTORY_LISTABLE, listable, if (listable) "Directory listing succeeded." else "Listing denied or unavailable."),
                     StorageCheckResult(StorageCheckStep.READ_ACCESS, readable, if (readable) "Read access verified." else "Read access failed."),
                     StorageCheckResult(StorageCheckStep.WRITE_TEST, writable, if (writable) "Temp file creation & write passed." else "File creation/write blocked."),
                     StorageCheckResult(StorageCheckStep.READ_BACK_VERIFY, readBack, if (readBack) "Read-back matched written payload." else "Read-back verification failed."),
@@ -654,7 +681,8 @@ class ShizukuManager(
                 ),
                 availableBytes = avail,
                 errorCode = errCode,
-                summary = diag
+                summary = diag,
+                resolvedPath = resolvedPath
             )
 
             val next = ShizukuStatus(
@@ -673,12 +701,14 @@ class ShizukuManager(
                 shizukuServerVersion = readShizukuVersion(),
                 isConnecting = false,
                 manuallyDisconnected = false,
+                targetPackage = target.packageName,
+                resolvedAssetsPath = resolvedPath,
                 lastErrorCode = errCode,
                 failureCategory = null,
                 diagnosticReport = report,
                 diagnosticMessage = diag.ifBlank {
                     if (exists && listable && readable && writable && readBack && deleteOk) {
-                        "Shizuku storage access verified ($uidLabel)."
+                        "Shizuku access verified for ${target.displayName} ($uidLabel)."
                     } else {
                         "Target directory verification incomplete ($uidLabel)."
                     }
@@ -689,6 +719,67 @@ class ShizukuManager(
         } catch (t: Throwable) {
             onBinderFailure(t)
             _statusFlow.value
+        }
+    }
+
+    override fun inspectGameDestination(target: GameTarget, isInstalled: Boolean): GameDestinationStatus {
+        val svc = fileService
+        if (!isShizukuRunning() || !hasShizukuPermission() || svc == null ||
+            !runCatching { svc.asBinder().pingBinder() }.getOrDefault(false)
+        ) {
+            val st = currentStatus()
+            val msg = when {
+                !st.shizukuInstalled -> "Install Shizuku to check ${target.shortLabel}."
+                !st.shizukuRunning -> "Start Shizuku to verify ${target.shortLabel}."
+                !st.permissionGranted -> "Authorize Shizuku to inspect ${target.shortLabel}."
+                else -> "Connect Shizuku to verify ${target.shortLabel} destination."
+            }
+            return GameDestinationStatus(
+                target = target,
+                isInstalled = isInstalled,
+                isAccessible = false,
+                verifiedAssetsPath = target.fixedAssetsPath,
+                availableBytes = -1L,
+                statusMessage = msg
+            )
+        }
+
+        return try {
+            val bundle = svc.inspectGameDestination(target.packageName)
+            val exists = bundle.getBoolean(ShizukuFileUserService.KEY_EXISTS, false)
+            val listable = bundle.getBoolean(ShizukuFileUserService.KEY_LISTABLE, false)
+            val readable = bundle.getBoolean(ShizukuFileUserService.KEY_READABLE, false)
+            val writable = bundle.getBoolean(ShizukuFileUserService.KEY_WRITABLE, false)
+            val readBack = bundle.getBoolean(ShizukuFileUserService.KEY_READBACK_VERIFIED, false)
+            val deleteOk = bundle.getBoolean(ShizukuFileUserService.KEY_DELETE_VERIFIED, false)
+            val avail = bundle.getLong(ShizukuFileUserService.KEY_AVAILABLE_BYTES, -1L)
+            val diag = bundle.getString(ShizukuFileUserService.KEY_DIAGNOSTIC).orEmpty()
+            val resolvedPath = bundle.getString(ShizukuFileUserService.KEY_RESOLVED_PATH)
+                ?.takeIf { it.isNotBlank() }
+
+            val accessible = exists && listable && readable && writable && readBack && deleteOk
+            GameDestinationStatus(
+                target = target,
+                isInstalled = isInstalled,
+                isAccessible = accessible,
+                verifiedAssetsPath = resolvedPath,
+                availableBytes = avail,
+                statusMessage = when {
+                    accessible -> "Ready • ${resolvedPath ?: target.fixedAssetsPath}"
+                    diag.isNotBlank() -> diag
+                    !isInstalled -> "${target.displayName} is not installed."
+                    else -> "Assets folder is not accessible yet."
+                }
+            )
+        } catch (t: Throwable) {
+            onBinderFailure(t)
+            GameDestinationStatus(
+                target = target,
+                isInstalled = isInstalled,
+                isAccessible = false,
+                verifiedAssetsPath = target.fixedAssetsPath,
+                statusMessage = t.message ?: "Unable to verify ${target.displayName}."
+            )
         }
     }
 

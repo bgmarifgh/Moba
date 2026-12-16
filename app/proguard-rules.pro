@@ -42,8 +42,3 @@
 -dontwarn rikka.shizuku.**
 -dontwarn moe.shizuku.**
 
-# Local ADB (libadb-android) & Conscrypt TLS keep rules
--keep class io.github.muntashirakon.adb.** { *; }
--keep class org.conscrypt.** { *; }
--dontwarn org.conscrypt.**
-
