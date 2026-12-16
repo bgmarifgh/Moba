@@ -52,6 +52,8 @@ class ShizukuFileUserService internal constructor(
         const val KEY_DIAGNOSTIC = ShizukuSafeFileEngine.KEY_DIAGNOSTIC
         const val KEY_RESOLVED_PATH = ShizukuSafeFileEngine.KEY_RESOLVED_PATH
         const val KEY_DETECTED_PACKAGE = ShizukuSafeFileEngine.KEY_DETECTED_PACKAGE
+        const val KEY_ANDROID_DATA_LISTABLE = ShizukuSafeFileEngine.KEY_ANDROID_DATA_LISTABLE
+        const val KEY_CONNECTION_TRANSPORT = ShizukuSafeFileEngine.KEY_CONNECTION_TRANSPORT
 
         const val KEY_PROCESS_STATUS = ShizukuSafeFileEngine.KEY_PROCESS_STATUS
         const val KEY_PROCESS_DETAIL = ShizukuSafeFileEngine.KEY_PROCESS_DETAIL
@@ -71,6 +73,7 @@ class ShizukuFileUserService internal constructor(
         putInt(KEY_PID, Process.myPid())
         putString(KEY_INTERFACE_DESCRIPTOR, IShizukuFileService.DESCRIPTOR)
         putString(KEY_RESOLVED_PATH, engine.currentRootPath())
+        putString(KEY_CONNECTION_TRANSPORT, "UserService")
     }
 
     override fun verifyTargetAccess(): Bundle = engine.verifyTargetAccessBundle()

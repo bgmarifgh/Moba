@@ -468,8 +468,10 @@ class ShizukuIntegrationUnitTest {
 
     @Test
     fun `probeTargetAccess performs real write read delete check and detects missing directory`() {
-        val engine = ShizukuSafeFileEngine(gameAssetsDir)
+        val dataRoot = File(tempRoot, "Android/data")
+        val engine = ShizukuSafeFileEngine(gameAssetsDir, externalDataRoot = dataRoot)
         val okProbe = engine.probeTargetAccess()
+        assertTrue(okProbe.androidDataListable)
         assertTrue(okProbe.exists)
         assertTrue(okProbe.listable)
         assertTrue(okProbe.readable)
@@ -480,7 +482,7 @@ class ShizukuIntegrationUnitTest {
         assertTrue("Probe temp file must be removed after check", leftovers.isEmpty())
 
         val missingDir = File(tempRoot, "missing_game/files/dragon2017/assets")
-        val missingEngine = ShizukuSafeFileEngine(missingDir)
+        val missingEngine = ShizukuSafeFileEngine(missingDir, externalDataRoot = dataRoot)
         val failProbe = missingEngine.probeTargetAccess()
         assertFalse(failProbe.exists)
         assertFalse(failProbe.listable)

@@ -61,19 +61,24 @@ interface ShizukuServiceClient {
     fun onBinderFailure(error: Throwable)
 }
 
-class ShizukuManager(
-    private val context: Context
+class ShizukuManager internal constructor(
+    private val context: Context,
+    private val remoteProcessServiceFactory: (() -> IShizukuFileService)? = null
 ) : ShizukuServiceClient {
+
+    constructor(context: Context) : this(context, null)
 
     companion object {
         private const val TAG = "ShizukuManager"
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
         const val USER_SERVICE_TAG = "bgminject_shizuku_fs"
         private const val REQUEST_CODE_PERMISSION = 4102
-        private const val BIND_TIMEOUT_MS = 15_000L
-        private const val PEEK_TIMEOUT_MS = 1_800L
+        private const val USER_SERVICE_BIND_TIMEOUT_MS = 4_500L
+        private const val PEEK_TIMEOUT_MS = 1_200L
         private const val HEALTH_CHECK_TIMEOUT_MS = 4_000L
-        private const val UNBIND_SETTLE_DELAY_MS = 220L
+        private const val UNBIND_SETTLE_DELAY_MS = 180L
+        private const val TRANSPORT_USER_SERVICE = "UserService"
+        private const val TRANSPORT_REMOTE_PROCESS = "Remote Process"
     }
 
     private data class BoundServiceHandle(
@@ -94,6 +99,12 @@ class ShizukuManager(
 
     @Volatile
     private var fileService: IShizukuFileService? = null
+
+    @Volatile
+    private var activeRemoteBridge: IShizukuFileService? = null
+
+    @Volatile
+    private var activeTransportLabel: String = ""
 
     @Volatile
     private var activeBinder: IBinder? = null
@@ -202,6 +213,7 @@ class ShizukuManager(
             _statusFlow.value = current.copy(
                 targetPackage = target.packageName,
                 resolvedAssetsPath = if (connected) null else target.fixedAssetsPath,
+                androidDataListable = if (connected) current.androidDataListable else false,
                 directoryExists = false,
                 directoryListable = false,
                 directoryReadable = false,
@@ -214,24 +226,32 @@ class ShizukuManager(
         }
     }
 
-    override fun isServiceConnected(): Boolean {
-        val svc = fileService ?: return false
-        val binder = svc.asBinder()
+    private fun isLiveService(svc: IShizukuFileService?): Boolean {
+        if (svc == null) return false
+        if (svc === activeRemoteBridge) {
+            return if (svc is ShizukuRemoteProcessFileService) {
+                svc.isBridgeAlive()
+            } else {
+                isShizukuRunning() &&
+                    runCatching { svc.asBinder()?.let { it.isBinderAlive && it.pingBinder() } ?: true }
+                        .getOrDefault(true)
+            }
+        }
+        val binder = svc.asBinder() ?: return false
         return runCatching { binder.isBinderAlive && binder.pingBinder() }.getOrDefault(false)
     }
 
+    override fun isServiceConnected(): Boolean = isLiveService(fileService)
+
     override fun requireService(): IShizukuFileService {
         val svc = fileService
-        val binder = svc?.asBinder()
-        if (svc == null || binder == null ||
-            !runCatching { binder.isBinderAlive && binder.pingBinder() }.getOrDefault(false)
-        ) {
-            clearActiveServiceState(markNeedsCleanUnbind = true)
+        if (!isLiveService(svc)) {
+            clearActiveServiceState(markNeedsCleanUnbind = svc != null && svc !== activeRemoteBridge)
             throw ShizukuDisconnectedException(
                 "Shizuku file service is not connected. Reconnect Shizuku in Settings and retry."
             )
         }
-        return svc
+        return svc!!
     }
 
     fun isShizukuAppInstalled(): Boolean {
@@ -414,66 +434,126 @@ class ShizukuManager(
                 if (verified != null) {
                     return verified
                 }
-                // Stale peeked service failed healthCheck; force a clean teardown before spawning fresh.
                 needsCleanUnbind = true
             }
         }
 
-        // Phase 2: Guarantee both server record (when dirty) and ShizukuServiceConnections.CACHE are clean
-        // before calling Shizuku.bindUserService().
-        // NOTE: In Shizuku API 13.1.5, unbindUserService(..., remove=true) does NOT clear ShizukuServiceConnections.CACHE;
-        // only remove=false clears connections and removes the cache entry.
-        flushPriorUserService(killRemote = needsCleanUnbind || activeConnection != null)
+        // Phase 2: Clean only if a dirty connection or prior unbind is actually pending, then bind UserService.
+        if (needsCleanUnbind || activeConnection != null) {
+            flushPriorUserService(killRemote = needsCleanUnbind || activeConnection != null)
+        }
 
+        var userServiceError: Throwable? = null
         val handle = try {
             awaitFreshUserServiceBind()
         } catch (t: Throwable) {
-            runCatching { Log.e(TAG, "Shizuku bindUserService error: ${t.message}", t) }
-            autoBindSuppressedAfterFailure = true
-            flushPriorUserService(killRemote = true)
-            val (category, detail) = classifyBindThrowable(t)
+            userServiceError = t
+            runCatching { Log.w(TAG, "Shizuku UserService bind threw: ${t.message}", t) }
+            null
+        }
+
+        if (handle != null) {
+            val verifiedStatus = verifyLiveBinderAndProbe(handle)
+            if (verifiedStatus != null) {
+                return verifiedStatus
+            }
+        }
+
+        // Phase 3: Clean up the failed/timed-out UserService attempt cleanly, then establish direct
+        // Shizuku Remote Process File Bridge over IShizukuService.newProcess (same authorized Binder).
+        flushPriorUserService(killRemote = true)
+
+        if (isShizukuRunning() && hasShizukuPermission()) {
+            _statusFlow.value = _statusFlow.value.copy(
+                shizukuInstalled = installed,
+                shizukuRunning = true,
+                permissionGranted = true,
+                shizukuServerVersion = serverVer,
+                isConnecting = true,
+                diagnosticMessage = "Starting Shizuku remote file service (v$serverVer)…"
+            )
+            val remoteBridgeStatus = tryConnectRemoteProcessBridgeLocked()
+            if (remoteBridgeStatus != null) {
+                return remoteBridgeStatus
+            }
+        }
+
+        autoBindSuppressedAfterFailure = true
+        if (userServiceError != null) {
+            val (category, detail) = classifyBindThrowable(userServiceError)
             return updateStatusFromEnvironment(
                 diagnosticOverride = "${category.label}: $detail",
                 failureCategoryOverride = category
             )
         }
 
-        if (handle == null) {
-            autoBindSuppressedAfterFailure = true
-            runCatching {
-                Log.e(TAG, "Timed out waiting ${BIND_TIMEOUT_MS}ms for Shizuku UserService (tag=$USER_SERVICE_TAG)")
-            }
-            flushPriorUserService(killRemote = true)
-            val stillRunning = isShizukuRunning()
-            val category = if (!stillRunning) {
-                ShizukuFailureCategory.BINDER_UNAVAILABLE
-            } else {
-                ShizukuFailureCategory.CONNECTION_TIMEOUT
-            }
-            val msg = if (!stillRunning) {
-                "Shizuku stopped while starting file service. Restart Shizuku and retry."
-            } else {
-                "Connection timeout (${BIND_TIMEOUT_MS / 1000}s): Shizuku v$serverVer is running & authorized, " +
-                    "but the file service did not respond. Keep Shizuku running in the background and tap Connect Shizuku."
-            }
-            return updateStatusFromEnvironment(
-                diagnosticOverride = msg,
-                failureCategoryOverride = category
+        runCatching {
+            Log.e(
+                TAG,
+                "Shizuku file service unavailable via both UserService (${USER_SERVICE_BIND_TIMEOUT_MS}ms) and Remote Process (tag=$USER_SERVICE_TAG)"
             )
         }
+        val stillRunning = isShizukuRunning()
+        val category = if (!stillRunning) {
+            ShizukuFailureCategory.BINDER_UNAVAILABLE
+        } else if (handle != null) {
+            ShizukuFailureCategory.AIDL_IBINDER_MISMATCH
+        } else {
+            ShizukuFailureCategory.CONNECTION_TIMEOUT
+        }
+        val msg = if (!stillRunning) {
+            "Shizuku stopped while starting file service. Restart Shizuku and retry."
+        } else {
+            "Shizuku v$serverVer is running & authorized, but neither UserService nor Remote Process file bridge responded. Keep Shizuku running in the background and tap Connect Shizuku."
+        }
+        return updateStatusFromEnvironment(
+            diagnosticOverride = msg,
+            failureCategoryOverride = category
+        )
+    }
 
-        val verifiedStatus = verifyLiveBinderAndProbe(handle)
-        if (verifiedStatus != null) {
-            return verifiedStatus
+    private fun createRemoteProcessBridge(): IShizukuFileService {
+        val factory = remoteProcessServiceFactory
+        if (factory != null) {
+            return factory.invoke()
+        }
+        return ShizukuRemoteProcessFileService(
+            initialRootPath = selectedTargetGame.fixedAssetsPath
+                ?: ShizukuSafeFileEngine.DEFAULT_TARGET_ASSETS_DIR
+        )
+    }
+
+    private fun tryConnectRemoteProcessBridgeLocked(): ShizukuStatus? {
+        val bridge = runCatching { createRemoteProcessBridge() }.getOrElse { err ->
+            runCatching { Log.e(TAG, "Failed to instantiate RemoteProcessFileService: ${err.message}", err) }
+            return null
+        }
+        val health = runCatching { bridge.healthCheck() }.getOrElse { err ->
+            runCatching { Log.w(TAG, "Shizuku Remote Process healthCheck failed: ${err.message}", err) }
+            runCatching { bridge.destroy() }
+            return null
+        }
+        if (!health.getBoolean(ShizukuFileUserService.KEY_HEALTH_OK, false)) {
+            runCatching { bridge.destroy() }
+            return null
         }
 
-        // Bound handle failed live healthCheck() IPC
-        autoBindSuppressedAfterFailure = true
-        flushPriorUserService(killRemote = true)
-        return updateStatusFromEnvironment(
-            diagnosticOverride = "Service interface mismatch: Shizuku file service bound but failed live AIDL health check.",
-            failureCategoryOverride = ShizukuFailureCategory.AIDL_IBINDER_MISMATCH
-        )
+        activeRemoteBridge = bridge
+        fileService = bridge
+        activeConnection = null
+        activeTransportLabel = health.getString(ShizukuFileUserService.KEY_CONNECTION_TRANSPORT)
+            ?.takeIf { it.isNotBlank() }
+            ?: TRANSPORT_REMOTE_PROCESS
+        manuallyDisconnected = false
+        needsCleanUnbind = false
+        autoBindSuppressedAfterFailure = false
+
+        val uid = health.getInt(ShizukuFileUserService.KEY_UID, -1)
+        val pid = health.getInt(ShizukuFileUserService.KEY_PID, -1)
+        runCatching {
+            Log.i(TAG, "Verified Shizuku Remote Process bridge uid=$uid pid=$pid transport=$activeTransportLabel")
+        }
+        return refreshAccessProbeInternal(selectedTargetGame)
     }
 
     private suspend fun tryBindExistingUserService(): BoundServiceHandle? {
@@ -523,7 +603,7 @@ class ShizukuManager(
             withContext(Dispatchers.Main.immediate) {
                 Shizuku.bindUserService(userServiceArgs, attemptConnection)
             }
-            withTimeoutOrNull(BIND_TIMEOUT_MS) {
+            withTimeoutOrNull(USER_SERVICE_BIND_TIMEOUT_MS) {
                 attemptDeferred.await()
             }
         } finally {
@@ -658,8 +738,12 @@ class ShizukuManager(
         }
 
         linkBinderDeathRecipient(handle.binder, handle.connection)
+        activeRemoteBridge = null
         fileService = stub
         activeConnection = handle.connection
+        activeTransportLabel = health.getString(ShizukuFileUserService.KEY_CONNECTION_TRANSPORT)
+            ?.takeIf { it.isNotBlank() }
+            ?: TRANSPORT_USER_SERVICE
         manuallyDisconnected = false
         needsCleanUnbind = false
         autoBindSuppressedAfterFailure = false
@@ -702,8 +786,14 @@ class ShizukuManager(
             unlinkCurrentDeathRecipientLocked()
             activeBinder = null
         }
+        val bridgeToClose = activeRemoteBridge
+        activeRemoteBridge = null
+        if (bridgeToClose != null) {
+            runCatching { bridgeToClose.destroy() }
+        }
         fileService = null
         activeConnection = null
+        activeTransportLabel = ""
         if (markNeedsCleanUnbind) {
             needsCleanUnbind = true
         }
@@ -823,15 +913,18 @@ class ShizukuManager(
     fun disconnect() {
         manuallyDisconnected = true
         autoBindSuppressedAfterFailure = false
+        val hadUserService = activeConnection != null && activeRemoteBridge == null
         val connToUnbind = activeConnection ?: createNoOpConnection()
         clearActiveServiceState(markNeedsCleanUnbind = false)
         pendingBindDeferred?.cancel()
         pendingBindDeferred = null
-        scope.launch(Dispatchers.Main.immediate) {
-            runCatching {
-                if (isShizukuRunning()) {
-                    Shizuku.unbindUserService(userServiceArgs, connToUnbind, true)
-                    Shizuku.unbindUserService(userServiceArgs, connToUnbind, false)
+        if (hadUserService) {
+            scope.launch(Dispatchers.Main.immediate) {
+                runCatching {
+                    if (isShizukuRunning()) {
+                        Shizuku.unbindUserService(userServiceArgs, connToUnbind, true)
+                        Shizuku.unbindUserService(userServiceArgs, connToUnbind, false)
+                    }
                 }
             }
         }
@@ -848,12 +941,9 @@ class ShizukuManager(
         val running = isShizukuRunning()
         val permitted = hasShizukuPermission()
         val svc = fileService
-        val binder = svc?.asBinder()
-        if (!running || !permitted || svc == null || binder == null ||
-            !runCatching { binder.isBinderAlive && binder.pingBinder() }.getOrDefault(false)
-        ) {
+        if (!running || !permitted || !isLiveService(svc)) {
             if (svc != null) {
-                clearActiveServiceState(markNeedsCleanUnbind = true)
+                clearActiveServiceState(markNeedsCleanUnbind = svc !== activeRemoteBridge)
             }
             return updateStatusFromEnvironment(
                 failureCategoryOverride = when {
@@ -864,19 +954,26 @@ class ShizukuManager(
             )
         }
 
+        val activeSvc = svc!!
         return try {
-            val bundle = svc.verifyTargetAccessForPackage(target.packageName)
+            val bundle = activeSvc.verifyTargetAccessForPackage(target.packageName)
             val exists = bundle.getBoolean(ShizukuFileUserService.KEY_EXISTS, false)
             val listable = bundle.getBoolean(ShizukuFileUserService.KEY_LISTABLE, false)
             val readable = bundle.getBoolean(ShizukuFileUserService.KEY_READABLE, false)
             val writable = bundle.getBoolean(ShizukuFileUserService.KEY_WRITABLE, false)
             val readBack = bundle.getBoolean(ShizukuFileUserService.KEY_READBACK_VERIFIED, false)
             val deleteOk = bundle.getBoolean(ShizukuFileUserService.KEY_DELETE_VERIFIED, false)
+            val androidDataListable = bundle.getBoolean(ShizukuFileUserService.KEY_ANDROID_DATA_LISTABLE, false)
             val avail = bundle.getLong(ShizukuFileUserService.KEY_AVAILABLE_BYTES, 0L)
             val uid = bundle.getInt(ShizukuFileUserService.KEY_UID, -1)
             val diag = bundle.getString(ShizukuFileUserService.KEY_DIAGNOSTIC).orEmpty()
             val resolvedPath = bundle.getString(ShizukuFileUserService.KEY_RESOLVED_PATH)
                 ?.takeIf { it.isNotBlank() }
+            val transport = bundle.getString(ShizukuFileUserService.KEY_CONNECTION_TRANSPORT)
+                ?.takeIf { it.isNotBlank() }
+                ?: activeTransportLabel.ifBlank {
+                    if (activeSvc === activeRemoteBridge) TRANSPORT_REMOTE_PROCESS else TRANSPORT_USER_SERVICE
+                }
 
             val errCode = when {
                 !exists -> StorageDiagnosticErrorCode.GAME_DIRECTORY_MISSING
@@ -891,18 +988,24 @@ class ShizukuManager(
                 2000 -> "Shell (UID 2000)"
                 else -> "UID $uid"
             }
+            val listDetail = when {
+                listable && androidDataListable -> "Listed Android/data and target assets directory."
+                listable -> "Target directory listing succeeded."
+                androidDataListable -> "Listed Android/data, but target directory listing failed."
+                else -> "Listing denied or unavailable."
+            }
 
             val report = StorageDiagnosticReport(
                 backend = StorageMode.SHIZUKU,
                 steps = listOf(
-                    StorageCheckResult(StorageCheckStep.CONNECTION, true, "Shizuku connected ($uidLabel)"),
+                    StorageCheckResult(StorageCheckStep.CONNECTION, true, "Shizuku $transport ($uidLabel)"),
                     StorageCheckResult(
                         StorageCheckStep.DIRECTORY_EXISTS,
                         exists,
                         if (exists) "Verified path: ${resolvedPath ?: target.fixedAssetsPath ?: target.packageName}"
                         else diag.ifBlank { "Target game directory missing for ${target.displayName}." }
                     ),
-                    StorageCheckResult(StorageCheckStep.DIRECTORY_LISTABLE, listable, if (listable) "Directory listing succeeded." else "Listing denied or unavailable."),
+                    StorageCheckResult(StorageCheckStep.DIRECTORY_LISTABLE, listable, listDetail),
                     StorageCheckResult(StorageCheckStep.READ_ACCESS, readable, if (readable) "Read access verified." else "Read access failed."),
                     StorageCheckResult(StorageCheckStep.WRITE_TEST, writable, if (writable) "Temp file creation & write passed." else "File creation/write blocked."),
                     StorageCheckResult(StorageCheckStep.READ_BACK_VERIFY, readBack, if (readBack) "Read-back matched written payload." else "Read-back verification failed."),
@@ -920,6 +1023,7 @@ class ShizukuManager(
                 shizukuRunning = true,
                 permissionGranted = true,
                 userServiceConnected = true,
+                androidDataListable = androidDataListable,
                 directoryExists = exists,
                 directoryListable = listable,
                 directoryReadable = readable,
@@ -929,6 +1033,7 @@ class ShizukuManager(
                 availableTargetBytes = avail,
                 serviceUid = uid,
                 shizukuServerVersion = readShizukuVersion(),
+                connectionTransport = transport,
                 isConnecting = false,
                 manuallyDisconnected = false,
                 targetPackage = target.packageName,
@@ -938,7 +1043,7 @@ class ShizukuManager(
                 diagnosticReport = report,
                 diagnosticMessage = diag.ifBlank {
                     if (exists && listable && readable && writable && readBack && deleteOk) {
-                        "Shizuku access verified for ${target.displayName} ($uidLabel)."
+                        "Shizuku $transport verified for ${target.displayName} ($uidLabel)."
                     } else {
                         "Target directory verification incomplete ($uidLabel)."
                     }
@@ -954,10 +1059,7 @@ class ShizukuManager(
 
     override fun inspectGameDestination(target: GameTarget, isInstalled: Boolean): GameDestinationStatus {
         val svc = fileService
-        val binder = svc?.asBinder()
-        if (!isShizukuRunning() || !hasShizukuPermission() || svc == null || binder == null ||
-            !runCatching { binder.isBinderAlive && binder.pingBinder() }.getOrDefault(false)
-        ) {
+        if (!isShizukuRunning() || !hasShizukuPermission() || !isLiveService(svc)) {
             val st = currentStatus()
             val msg = when {
                 !st.shizukuInstalled -> "Install Shizuku to check ${target.shortLabel}."
@@ -975,8 +1077,9 @@ class ShizukuManager(
             )
         }
 
+        val activeSvc = svc!!
         return try {
-            val bundle = svc.inspectGameDestination(target.packageName)
+            val bundle = activeSvc.inspectGameDestination(target.packageName)
             val exists = bundle.getBoolean(ShizukuFileUserService.KEY_EXISTS, false)
             val listable = bundle.getBoolean(ShizukuFileUserService.KEY_LISTABLE, false)
             val readable = bundle.getBoolean(ShizukuFileUserService.KEY_READABLE, false)
@@ -1016,12 +1119,9 @@ class ShizukuManager(
 
     override fun checkTargetGameRunning(packageName: String): GameProcessCheckResult {
         val svc = fileService
-        val binder = svc?.asBinder()
-        if (svc != null && binder != null &&
-            runCatching { binder.isBinderAlive && binder.pingBinder() }.getOrDefault(false)
-        ) {
+        if (isLiveService(svc)) {
             try {
-                val bundle = svc.checkPackageRunning(packageName)
+                val bundle = svc!!.checkPackageRunning(packageName)
                 val statusStr = bundle.getString(ShizukuFileUserService.KEY_PROCESS_STATUS)
                 val detail = bundle.getString(ShizukuFileUserService.KEY_PROCESS_DETAIL).orEmpty()
                 val state = when (statusStr) {
@@ -1113,6 +1213,7 @@ class ShizukuManager(
             shizukuRunning = running,
             permissionGranted = permitted,
             userServiceConnected = connected,
+            androidDataListable = if (keepTargetResults) current.androidDataListable else false,
             directoryExists = if (keepTargetResults) current.directoryExists else false,
             directoryListable = if (keepTargetResults) current.directoryListable else false,
             directoryReadable = if (keepTargetResults) current.directoryReadable else false,
@@ -1122,6 +1223,7 @@ class ShizukuManager(
             availableTargetBytes = if (keepTargetResults) current.availableTargetBytes else 0L,
             serviceUid = if (connected) current.serviceUid else -1,
             shizukuServerVersion = serverVer,
+            connectionTransport = if (connected) activeTransportLabel else "",
             isConnecting = false,
             manuallyDisconnected = manuallyDisconnected,
             targetPackage = activeTarget.packageName,

@@ -29,7 +29,8 @@ data class TargetAccessProbeResult(
     val uid: Int,
     val diagnostic: String,
     val resolvedPath: String? = null,
-    val packageName: String? = null
+    val packageName: String? = null,
+    val androidDataListable: Boolean = false
 ) {
     val isAccessible: Boolean
         get() = exists && listable && readable && writable && readBackVerified && deleteVerified
@@ -75,6 +76,8 @@ class ShizukuSafeFileEngine(
         const val KEY_DIAGNOSTIC = "diagnostic"
         const val KEY_RESOLVED_PATH = "resolved_path"
         const val KEY_DETECTED_PACKAGE = "detected_package"
+        const val KEY_ANDROID_DATA_LISTABLE = "android_data_listable"
+        const val KEY_CONNECTION_TRANSPORT = "connection_transport"
 
         const val KEY_PROCESS_STATUS = "process_status"
         const val KEY_PROCESS_DETAIL = "process_detail"
@@ -225,11 +228,12 @@ class ShizukuSafeFileEngine(
             )
 
         val canonicalExternalBase = runCatching { externalDataRoot.canonicalFile }.getOrElse { externalDataRoot }
+        val androidDataListable = probeAndroidDataListable(canonicalExternalBase)
         val gameDataDir = File(canonicalExternalBase, target.packageName)
 
         if (target == GameTarget.MOBA) {
             val mobaAssets = File(gameDataDir, "files/dragon2017/assets")
-            return probeDirectoryAccess(mobaAssets, target.packageName)
+            return probeDirectoryAccess(mobaAssets, target.packageName, androidDataListable)
         }
 
         // Mobile Legends: Bang Bang (Mobile) -> dynamically detect and verify real assets directory
@@ -243,7 +247,8 @@ class ShizukuSafeFileEngine(
                 uid = uid,
                 diagnostic = "Target game directory is a symbolic link and was rejected.",
                 resolvedPath = null,
-                packageName = target.packageName
+                packageName = target.packageName,
+                androidDataListable = androidDataListable
             )
         }
 
@@ -257,7 +262,8 @@ class ShizukuSafeFileEngine(
                 uid = uid,
                 diagnostic = "Data directory for ${target.displayName} (${target.packageName}) was not found or is inaccessible. Launch the game once and verify permissions.",
                 resolvedPath = null,
-                packageName = target.packageName
+                packageName = target.packageName,
+                androidDataListable = androidDataListable
             )
         }
 
@@ -285,11 +291,12 @@ class ShizukuSafeFileEngine(
                 uid = uid,
                 diagnostic = "Could not identify the assets directory for ${target.displayName}. $detail Launch the game once to initialize assets.",
                 resolvedPath = null,
-                packageName = target.packageName
+                packageName = target.packageName,
+                androidDataListable = androidDataListable
             )
         }
 
-        return probeDirectoryAccess(detectedDir, target.packageName)
+        return probeDirectoryAccess(detectedDir, target.packageName, androidDataListable)
     }
 
     fun selectTargetForPackage(packageName: String): TargetAccessProbeResult {
@@ -329,11 +336,24 @@ class ShizukuSafeFileEngine(
             putString(KEY_DIAGNOSTIC, probe.diagnostic)
             putString(KEY_RESOLVED_PATH, probe.resolvedPath ?: "")
             putString(KEY_DETECTED_PACKAGE, probe.packageName ?: "")
+            putBoolean(KEY_ANDROID_DATA_LISTABLE, probe.androidDataListable)
         }
     }
 
-    private fun probeDirectoryAccess(dir: File, packageName: String?): TargetAccessProbeResult {
+    private fun probeAndroidDataListable(androidDataDir: File): Boolean {
+        if (isSymbolicLinkSafe(androidDataDir)) return false
+        if (!androidDataDir.exists() || !androidDataDir.isDirectory) return false
+        return runCatching { androidDataDir.listFiles() != null }.getOrDefault(false)
+    }
+
+    private fun probeDirectoryAccess(
+        dir: File,
+        packageName: String?,
+        androidDataListableOverride: Boolean? = null
+    ): TargetAccessProbeResult {
         val uid = currentUidOrMinusOne()
+        val androidDataListable = androidDataListableOverride
+            ?: probeAndroidDataListable(runCatching { externalDataRoot.canonicalFile }.getOrElse { externalDataRoot })
 
         if (isSymbolicLinkSafe(dir)) {
             return TargetAccessProbeResult(
@@ -345,7 +365,8 @@ class ShizukuSafeFileEngine(
                 uid = uid,
                 diagnostic = "Target assets path is a symbolic link and was rejected for safety.",
                 resolvedPath = null,
-                packageName = packageName
+                packageName = packageName,
+                androidDataListable = androidDataListable
             )
         }
 
@@ -367,7 +388,8 @@ class ShizukuSafeFileEngine(
                 uid = uid,
                 diagnostic = diag,
                 resolvedPath = null,
-                packageName = packageName
+                packageName = packageName,
+                androidDataListable = androidDataListable
             )
         }
 
@@ -436,7 +458,8 @@ class ShizukuSafeFileEngine(
             uid = uid,
             diagnostic = diag,
             resolvedPath = canonicalTarget.path,
-            packageName = packageName
+            packageName = packageName,
+            androidDataListable = androidDataListable
         )
     }
 

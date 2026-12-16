@@ -122,18 +122,34 @@ fun ShizukuSettingsCard(
                 ShizukuStatusRow(
                     label = "File service connected",
                     ok = status.userServiceConnected,
-                    okText = when (status.serviceUid) {
-                        0 -> "Connected (Root UID 0)"
-                        2000 -> "Connected (Shell UID 2000)"
-                        else -> "Connected (UID ${status.serviceUid})"
+                    okText = buildString {
+                        append("Connected (")
+                        if (status.connectionTransport.isNotBlank()) {
+                            append(status.connectionTransport)
+                            append(" • ")
+                        }
+                        append(
+                            when (status.serviceUid) {
+                                0 -> "Root UID 0"
+                                2000 -> "Shell UID 2000"
+                                else -> "UID ${status.serviceUid}"
+                            }
+                        )
+                        append(")")
                     },
                     failText = when {
                         status.isConnecting -> "Connecting…"
                         status.failureCategory == com.example.core.model.ShizukuFailureCategory.CONNECTION_TIMEOUT ->
-                            "Connection timeout (15s)"
+                            "Connection timeout"
                         status.failureCategory != null -> status.failureCategory.label
                         else -> "Disconnected"
                     }
+                )
+                ShizukuStatusRow(
+                    label = "Android/data listable",
+                    ok = status.androidDataListable,
+                    okText = "Verified",
+                    failText = if (!status.userServiceConnected) "Pending Connection" else "Inaccessible"
                 )
                 ShizukuStatusRow(
                     label = "Game directory accessible",
