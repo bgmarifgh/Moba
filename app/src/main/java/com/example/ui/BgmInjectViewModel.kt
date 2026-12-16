@@ -220,7 +220,7 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val config = catalogueRepository.loadAppConfig()
                 val heroes = catalogueRepository.loadHeroes(offset = 0, limit = 300)
-                val skins = catalogueRepository.loadPublishedSkins(offset = 0, limit = 300)
+                val skins = catalogueRepository.loadPublishedSkins(offset = 0, limit = 10000)
                 _catalogueState.value = CatalogueUiState(
                     status = CatalogueStatus.Ready,
                     appConfig = config,
