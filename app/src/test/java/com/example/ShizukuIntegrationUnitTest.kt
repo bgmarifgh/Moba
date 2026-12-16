@@ -312,6 +312,14 @@ class ShizukuIntegrationUnitTest {
         val fakeRemote = object : IShizukuFileService {
             override fun asBinder(): IBinder = throw UnsupportedOperationException()
             override fun destroy() {}
+            override fun healthCheck(): Bundle = Bundle().apply {
+                putBoolean(com.example.data.shizuku.ShizukuFileUserService.KEY_HEALTH_OK, true)
+                putString(
+                    com.example.data.shizuku.ShizukuFileUserService.KEY_INTERFACE_DESCRIPTOR,
+                    IShizukuFileService.DESCRIPTOR
+                )
+                putInt(com.example.data.shizuku.ShizukuFileUserService.KEY_UID, 2000)
+            }
             override fun verifyTargetAccess(): Bundle = backing.verifyTargetAccessBundle()
             override fun verifyTargetAccessForPackage(packageName: String): Bundle = backing.verifyTargetAccessBundle()
             override fun inspectGameDestination(packageName: String): Bundle = backing.verifyTargetAccessBundle()

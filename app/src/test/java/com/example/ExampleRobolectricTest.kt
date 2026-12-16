@@ -85,6 +85,20 @@ class ExampleRobolectricTest {
             noArgService.asBinder().interfaceDescriptor
         )
 
+        val health = noArgService.healthCheck()
+        assertTrue(health.getBoolean(com.example.data.shizuku.ShizukuFileUserService.KEY_HEALTH_OK, false))
+        assertEquals(
+            com.example.shizuku.IShizukuFileService.DESCRIPTOR,
+            health.getString(com.example.data.shizuku.ShizukuFileUserService.KEY_INTERFACE_DESCRIPTOR)
+        )
+        assertTrue(health.getInt(com.example.data.shizuku.ShizukuFileUserService.KEY_PID, -1) >= 0)
+
+        manager.setSelectedTargetGame(GameTarget.MOBILE)
+        assertEquals(GameTarget.MOBILE.packageName, manager.currentStatus().targetPackage)
+        manager.disconnect()
+        assertEquals(GameTarget.MOBILE.packageName, manager.currentStatus().targetPackage)
+        assertFalse(manager.currentStatus().userServiceConnected)
+
         assertEquals(
             com.example.core.model.ShizukuFailureCategory.CLASS_NOT_FOUND,
             manager.validateUserServiceContract("com.example.does.NotExistService")?.first

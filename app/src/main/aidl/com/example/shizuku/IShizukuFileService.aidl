@@ -19,4 +19,5 @@ interface IShizukuFileService {
     Bundle checkPackageRunning(String packageName) = 11;
     Bundle verifyTargetAccessForPackage(String packageName) = 12;
     Bundle inspectGameDestination(String packageName) = 13;
+    Bundle healthCheck() = 14;
 }

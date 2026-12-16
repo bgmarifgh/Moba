@@ -129,6 +129,22 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     val wifiOnlyDownloads: StateFlow<Boolean> = preferencesRepository.wifiOnlyDownloadsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    private data class StorageSyncKey(
+        val shizukuInstalled: Boolean,
+        val shizukuRunning: Boolean,
+        val permissionGranted: Boolean,
+        val userServiceConnected: Boolean,
+        val isConnecting: Boolean,
+        val isFullyReady: Boolean,
+        val serviceUid: Int,
+        val targetPackage: String,
+        val failureLabel: String?,
+        val diagnosticMessage: String,
+        val mode: StorageMode,
+        val safUri: String?,
+        val selectedTarget: GameTarget
+    )
+
     init {
         refreshCatalogue()
         viewModelScope.launch {
@@ -136,18 +152,45 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
             refreshStorageAndMetrics()
         }
         viewModelScope.launch {
+            var lastKey: StorageSyncKey? = null
             combine(
                 shizukuManager.statusFlow,
                 preferencesRepository.storageModeFlow,
                 preferencesRepository.safTreeUriFlow,
                 preferencesRepository.selectedGameTargetFlow
-            ) { _, mode, uri, target ->
-                Triple(mode, uri, target)
-            }.collect { (_, _, target) ->
-                shizukuManager.setSelectedTargetGame(target)
-                _storageState.value = installRepository.resolveStorageState(target)
-                _safStatus.value = installRepository.evaluateSafBackend(target)
-                _gameDestinations.value = installRepository.evaluateAllGameDestinations()
+            ) { shizuku, mode, uri, target ->
+                StorageSyncKey(
+                    shizukuInstalled = shizuku.shizukuInstalled,
+                    shizukuRunning = shizuku.shizukuRunning,
+                    permissionGranted = shizuku.permissionGranted,
+                    userServiceConnected = shizuku.userServiceConnected,
+                    isConnecting = shizuku.isConnecting,
+                    isFullyReady = shizuku.isFullyReady,
+                    serviceUid = shizuku.serviceUid,
+                    targetPackage = shizuku.targetPackage,
+                    failureLabel = shizuku.failureCategory?.label,
+                    diagnosticMessage = shizuku.diagnosticMessage,
+                    mode = mode,
+                    safUri = uri,
+                    selectedTarget = target
+                )
+            }.collect { key ->
+                if (key == lastKey) return@collect
+                val shouldRefreshDestinations = lastKey == null ||
+                    lastKey?.userServiceConnected != key.userServiceConnected ||
+                    lastKey?.mode != key.mode ||
+                    lastKey?.safUri != key.safUri ||
+                    lastKey?.selectedTarget != key.selectedTarget
+                lastKey = key
+                shizukuManager.setSelectedTargetGame(key.selectedTarget)
+                _storageState.value = installRepository.resolveStorageState(
+                    target = key.selectedTarget,
+                    forceProbe = false
+                )
+                _safStatus.value = installRepository.evaluateSafBackend(key.selectedTarget)
+                if (shouldRefreshDestinations && !key.isConnecting) {
+                    _gameDestinations.value = installRepository.evaluateAllGameDestinations()
+                }
             }
         }
     }

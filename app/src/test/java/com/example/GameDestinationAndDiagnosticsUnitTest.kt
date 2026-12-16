@@ -91,7 +91,8 @@ class GameDestinationAndDiagnosticsUnitTest {
 
         // Real assets directory under a non-dragon2017 structure (e.g., files/mobile_res/assets)
         val realMobileAssets = File(mobileDataDir, "files/mobile_res/assets").apply { mkdirs() }
-        File(realMobileAssets, "Art").mkdirs()
+        File(realMobileAssets, "Art/hero/skin1/sub1/sub2").mkdirs()
+        File(realMobileAssets, "Audio/sfx/bank/nested").mkdirs()
         File(realMobileAssets, "AstClnPacl").mkdirs()
 
         val detected = ShizukuSafeFileEngine.detectAssetsDirectoryForPackage(

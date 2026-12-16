@@ -81,6 +81,7 @@ fun ShizukuSettingsCard(
                 val (badgeText, badgeColor) = when {
                     status.isFullyReady -> "READY" to EmeraldSuccess
                     status.isConnecting -> "CONNECTING" to AmberWarning
+                    status.userServiceConnected -> "DIR NEEDED" to AmberWarning
                     status.shizukuRunning -> "ACTION NEEDED" to AmberWarning
                     else -> "OFFLINE" to ErrorRed
                 }
@@ -128,6 +129,8 @@ fun ShizukuSettingsCard(
                     },
                     failText = when {
                         status.isConnecting -> "Connecting…"
+                        status.failureCategory == com.example.core.model.ShizukuFailureCategory.CONNECTION_TIMEOUT ->
+                            "Connection timeout (15s)"
                         status.failureCategory != null -> status.failureCategory.label
                         else -> "Disconnected"
                     }
@@ -136,25 +139,43 @@ fun ShizukuSettingsCard(
                     label = "Game directory accessible",
                     ok = status.gameDirectoryAccessible,
                     okText = "Verified",
-                    failText = if (!status.userServiceConnected) "Pending Connection" else "Inaccessible"
+                    failText = when {
+                        !status.userServiceConnected -> "Pending Connection"
+                        !status.directoryExists -> "Missing / Inaccessible"
+                        else -> "Inaccessible"
+                    }
                 )
                 ShizukuStatusRow(
                     label = "Write test passed",
                     ok = status.writeTestPassed,
                     okText = "Passed",
-                    failText = if (!status.userServiceConnected) "Pending Connection" else "Failed"
+                    failText = when {
+                        !status.userServiceConnected -> "Pending Connection"
+                        !status.directoryExists -> "Waiting for Dir"
+                        else -> "Blocked"
+                    }
                 )
                 ShizukuStatusRow(
                     label = "Read-back verification",
                     ok = status.readBackVerified,
                     okText = "Matched",
-                    failText = if (!status.userServiceConnected) "Pending Connection" else "Failed"
+                    failText = when {
+                        !status.userServiceConnected -> "Pending Connection"
+                        !status.directoryExists -> "Waiting for Dir"
+                        !status.writeTestPassed -> "Skipped"
+                        else -> "Failed"
+                    }
                 )
                 ShizukuStatusRow(
                     label = "Delete verification",
                     ok = status.deleteTestPassed,
                     okText = "Cleaned Up",
-                    failText = if (!status.userServiceConnected) "Pending Connection" else "Blocked"
+                    failText = when {
+                        !status.userServiceConnected -> "Pending Connection"
+                        !status.directoryExists -> "Waiting for Dir"
+                        !status.writeTestPassed -> "Skipped"
+                        else -> "Blocked"
+                    }
                 )
             }
 

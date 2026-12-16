@@ -46,6 +46,9 @@ class ShizukuFileUserService internal constructor(
         const val KEY_DELETE_VERIFIED = ShizukuSafeFileEngine.KEY_DELETE_VERIFIED
         const val KEY_AVAILABLE_BYTES = ShizukuSafeFileEngine.KEY_AVAILABLE_BYTES
         const val KEY_UID = ShizukuSafeFileEngine.KEY_UID
+        const val KEY_PID = ShizukuSafeFileEngine.KEY_PID
+        const val KEY_HEALTH_OK = ShizukuSafeFileEngine.KEY_HEALTH_OK
+        const val KEY_INTERFACE_DESCRIPTOR = ShizukuSafeFileEngine.KEY_INTERFACE_DESCRIPTOR
         const val KEY_DIAGNOSTIC = ShizukuSafeFileEngine.KEY_DIAGNOSTIC
         const val KEY_RESOLVED_PATH = ShizukuSafeFileEngine.KEY_RESOLVED_PATH
         const val KEY_DETECTED_PACKAGE = ShizukuSafeFileEngine.KEY_DETECTED_PACKAGE
@@ -60,6 +63,14 @@ class ShizukuFileUserService internal constructor(
     override fun destroy() {
         runCatching { engine.shutdown() }
         exitProcess(0)
+    }
+
+    override fun healthCheck(): Bundle = Bundle().apply {
+        putBoolean(KEY_HEALTH_OK, true)
+        putInt(KEY_UID, Process.myUid())
+        putInt(KEY_PID, Process.myPid())
+        putString(KEY_INTERFACE_DESCRIPTOR, IShizukuFileService.DESCRIPTOR)
+        putString(KEY_RESOLVED_PATH, engine.currentRootPath())
     }
 
     override fun verifyTargetAccess(): Bundle = engine.verifyTargetAccessBundle()

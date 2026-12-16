@@ -225,11 +225,12 @@ class StorageAccessHelper(
     fun resolveStorageAccess(
         storageMode: StorageMode,
         target: GameTarget,
-        persistedUriString: String?
+        persistedUriString: String?,
+        forceProbe: Boolean = true
     ): StorageAccessState {
         val gameInstalled = isGameInstalled(target)
         return when (storageMode) {
-            StorageMode.SHIZUKU -> resolveShizukuState(target, StorageMode.SHIZUKU, gameInstalled)
+            StorageMode.SHIZUKU -> resolveShizukuState(target, StorageMode.SHIZUKU, gameInstalled, forceProbe)
             StorageMode.SAF -> resolveSafState(target, StorageMode.SAF, persistedUriString, gameInstalled)
         }
     }
@@ -237,7 +238,8 @@ class StorageAccessHelper(
     private fun resolveShizukuState(
         target: GameTarget,
         reportedActiveMode: StorageMode,
-        gameInstalled: Boolean
+        gameInstalled: Boolean,
+        forceProbe: Boolean
     ): StorageAccessState {
         val client = shizukuClient
             ?: return StorageAccessState.Error(
@@ -250,10 +252,15 @@ class StorageAccessHelper(
             )
 
         client.setSelectedTargetGame(target)
+        val current = client.currentStatus()
         val status = if (client.isServiceConnected()) {
-            client.refreshAccessProbe(target)
+            val alreadyFreshForTarget = !forceProbe &&
+                current.userServiceConnected &&
+                current.targetPackage == target.packageName &&
+                current.diagnosticReport != null
+            if (alreadyFreshForTarget) current else client.refreshAccessProbe(target)
         } else {
-            client.currentStatus()
+            current
         }
 
         return when {

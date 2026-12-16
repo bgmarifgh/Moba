@@ -52,6 +52,7 @@ class ShizukuSafeFileEngine(
         private const val IO_BUFFER_SIZE = 64 * 1024
         private const val TRANSFER_TIMEOUT_SECONDS = 120L
         private const val MAX_DISCOVERY_DEPTH = 4
+        private const val MAX_VISITED_DISCOVERY_DIRS = 120
 
         private val RECOGNIZED_ASSET_SUBDIRS = setOf(
             "art", "audio", "ui", "astclnpacl", "document", "version", "assetbundles", "comlibs"
@@ -68,6 +69,9 @@ class ShizukuSafeFileEngine(
         const val KEY_DELETE_VERIFIED = "delete_verified"
         const val KEY_AVAILABLE_BYTES = "available_bytes"
         const val KEY_UID = "uid"
+        const val KEY_PID = "pid"
+        const val KEY_HEALTH_OK = "health_ok"
+        const val KEY_INTERFACE_DESCRIPTOR = "interface_descriptor"
         const val KEY_DIAGNOSTIC = "diagnostic"
         const val KEY_RESOLVED_PATH = "resolved_path"
         const val KEY_DETECTED_PACKAGE = "detected_package"
@@ -105,9 +109,11 @@ class ShizukuSafeFileEngine(
             val candidates = mutableListOf<Candidate>()
             val queue = ArrayDeque<Pair<File, Int>>()
             queue.add(canonicalBase to 0)
+            var visitedDirs = 0
 
-            while (queue.isNotEmpty()) {
+            while (queue.isNotEmpty() && visitedDirs < MAX_VISITED_DISCOVERY_DIRS) {
                 val (dir, depth) = queue.removeFirst()
+                visitedDirs++
                 val dirCanonical = runCatching { dir.canonicalFile }.getOrNull() ?: continue
                 if (dirCanonical.path != canonicalBase.path && !dirCanonical.path.startsWith(basePrefix)) {
                     continue
@@ -116,7 +122,7 @@ class ShizukuSafeFileEngine(
 
                 val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
                 val childDirs = children.filter { it.isDirectory && !symlinkChecker(it) }
-                val childFiles = children.filter { it.isFile && !symlinkChecker(it) }
+                val hasChildFiles = children.any { it.isFile && !symlinkChecker(it) }
 
                 val dirNameLower = dir.name.lowercase()
                 val relFromBase = dirCanonical.path.removePrefix(basePrefix).replace('\\', '/')
@@ -132,14 +138,19 @@ class ShizukuSafeFileEngine(
                     if (underFiles) score += 40
                     score += recognizedMatches * 25
                     if (childDirs.isNotEmpty()) score += 15
-                    if (childFiles.isNotEmpty()) score += 10
+                    if (hasChildFiles) score += 10
                     score -= depth * 5
                     candidates.add(Candidate(dirCanonical, depth, score))
+                    // Do not descend into subdirectories of an identified assets root (can hold thousands of files)
+                    if (isNamedAssets) {
+                        continue
+                    }
                 }
 
                 if (depth < MAX_DISCOVERY_DEPTH) {
                     for (sub in childDirs) {
-                        if (sub.name.lowercase() !in IGNORED_DISCOVERY_DIRS) {
+                        val subLower = sub.name.lowercase()
+                        if (subLower !in IGNORED_DISCOVERY_DIRS && subLower !in RECOGNIZED_ASSET_SUBDIRS) {
                             queue.add(sub to (depth + 1))
                         }
                     }

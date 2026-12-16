@@ -404,11 +404,14 @@ class SkinInstallationRepository(
 
     suspend fun getBackupSizeBytes(): Long = backupAndInstallEngine.calculateTotalBackupBytes()
 
-    suspend fun resolveStorageState(target: GameTarget? = null): StorageAccessState = withContext(Dispatchers.IO) {
+    suspend fun resolveStorageState(
+        target: GameTarget? = null,
+        forceProbe: Boolean = true
+    ): StorageAccessState = withContext(Dispatchers.IO) {
         val mode = preferencesRepository.storageModeFlow.first()
         val uri = preferencesRepository.safTreeUriFlow.first()
         val effectiveTarget = target ?: preferencesRepository.selectedGameTargetFlow.first()
-        storageAccessHelper.resolveStorageAccess(mode, effectiveTarget, uri)
+        storageAccessHelper.resolveStorageAccess(mode, effectiveTarget, uri, forceProbe = forceProbe)
     }
 
     suspend fun evaluateAllGameDestinations(): Map<GameTarget, GameDestinationStatus> = withContext(Dispatchers.IO) {
