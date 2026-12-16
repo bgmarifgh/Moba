@@ -99,7 +99,8 @@ data class SkinPackage(
     val compatibilityStatus: CompatibilityStatus,
     val publicationStatus: PublicationStatus,
     val gameVersion: String? = null,
-    val releaseNotes: String? = null
+    val releaseNotes: String? = null,
+    val createdAt: String? = null
 ) {
     val isInstallable: Boolean
         get() = publicationStatus == PublicationStatus.PUBLISHED &&
@@ -122,7 +123,7 @@ data class Skin(
     val activePackage: SkinPackage?
 ) {
     val isAvailableToInstall: Boolean
-        get() = isPublished && (activePackage?.isInstallable == true)
+        get() = activePackage?.isInstallable == true
 }
 
 data class PromoBanner(

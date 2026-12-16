@@ -3,17 +3,17 @@
 This repository connects to your existing Supabase project. No admin dashboard or hardcoded sample roster is bundled in the Android app.
 
 ## 1. Apply Database Schema & Storage Buckets
-Run `supabase/migrations/001_initial_schema.sql` in **Supabase Dashboard → SQL Editor** or via Supabase CLI:
+Run `supabase/migrations/001_initial_schema.sql` and `supabase/migrations/002_independent_package_visibility.sql` in **Supabase Dashboard → SQL Editor** or via Supabase CLI:
 
 ```bash
 supabase db push
 ```
 
-This creates:
+This creates and maintains:
 - Tables: `heroes`, `hero_roles`, `skins`, `skin_packages`, `installation_history`, `app_settings`
 - Trigger: `trg_increment_skin_install_count` (updates `skins.install_count` from verified installations)
 - Buckets: `hero-assets` (public), `skin-artwork` (public), `moba-skins` (private)
-- Row-Level Security policies ensuring only published catalogue data is readable by the Android client.
+- Row-Level Security policies ensuring published packages remain visible & downloadable independently of `skins.is_published`.
 
 ## 2. Deploy the Signed Download Edge Function (`get-skin-download-url`)
 Link your Supabase project and deploy `supabase/functions/get-skin-download-url`:

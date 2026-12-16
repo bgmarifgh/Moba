@@ -49,7 +49,10 @@ data class CatalogueUiState(
         get() = skins.filter { it.isFeatured }
 
     val recentSkins: List<Skin>
-        get() = skins.sortedByDescending { it.createdAt }.take(12)
+        get() = skins.sortedByDescending { skin ->
+            val pkgTime = skin.activePackage?.createdAt.orEmpty()
+            if (pkgTime > skin.createdAt) pkgTime else skin.createdAt
+        }.take(12)
 
     val popularSkins: List<Skin>
         get() = skins.filter { it.installCount > 0L }
@@ -216,7 +219,7 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
             try {
                 val config = catalogueRepository.loadAppConfig()
-                val heroes = catalogueRepository.loadHeroes(offset = 0, limit = 200)
+                val heroes = catalogueRepository.loadHeroes(offset = 0, limit = 300)
                 val skins = catalogueRepository.loadPublishedSkins(offset = 0, limit = 300)
                 _catalogueState.value = CatalogueUiState(
                     status = CatalogueStatus.Ready,

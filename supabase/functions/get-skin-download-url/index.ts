@@ -1,7 +1,7 @@
 // Supabase Edge Function: get-skin-download-url
-// Verifies package existence, publication_status, compatibility_status,
-// and published skin/hero status, then issues a 5-minute signed URL
-// from the private 'moba-skins' bucket using server-side secrets.
+// Verifies package existence, package publication status, compatibility_status,
+// and linked hero publication status (independent of skins.is_published), then
+// issues a 5-minute signed URL from the private 'moba-skins' bucket.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -47,8 +47,16 @@ interface SkinPackageRow {
   file_size: number;
   sha256_checksum: string;
   compatibility_status: string;
-  publication_status: string;
+  publication_status?: string | null;
+  is_published?: boolean | null;
   skins: SkinJoin | SkinJoin[] | null;
+}
+
+function isPackagePublished(pkg: SkinPackageRow): boolean {
+  if (pkg.is_published === true) {
+    return true;
+  }
+  return pkg.publication_status === "published";
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -103,31 +111,48 @@ Deno.serve(async (req: Request): Promise<Response> => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    let query = adminClient
-      .from("skin_packages")
-      .select(
-        "id, skin_id, storage_path, version, file_size, sha256_checksum, compatibility_status, publication_status, skins(id, is_published, heroes(id, is_published))",
-      );
+    const baseSelect = "*, skins(id, is_published, heroes(id, is_published))";
+    let pkg: SkinPackageRow | null = null;
 
     if (packageId) {
-      query = query.eq("id", packageId);
+      const { data, error: pkgError } = await adminClient
+        .from("skin_packages")
+        .select(baseSelect)
+        .eq("id", packageId)
+        .maybeSingle();
+
+      if (pkgError) {
+        return jsonResponse(
+          { error: `Failed to look up skin package: ${pkgError.message}` },
+          500,
+        );
+      }
+      pkg = data as SkinPackageRow | null;
     } else {
-      query = query
+      const { data, error: pkgError } = await adminClient
+        .from("skin_packages")
+        .select(baseSelect)
         .eq("skin_id", skinId)
-        .order("created_at", { ascending: false })
-        .limit(1);
+        .order("created_at", { ascending: false });
+
+      if (pkgError) {
+        return jsonResponse(
+          { error: `Failed to look up skin package: ${pkgError.message}` },
+          500,
+        );
+      }
+      const rows = (data ?? []) as SkinPackageRow[];
+      pkg =
+        rows.find(
+          (row) =>
+            isPackagePublished(row) &&
+            row.compatibility_status === "compatible",
+        ) ??
+        rows.find((row) => isPackagePublished(row)) ??
+        rows[0] ??
+        null;
     }
 
-    const { data, error: pkgError } = await query.maybeSingle();
-
-    if (pkgError) {
-      return jsonResponse(
-        { error: `Failed to look up skin package: ${pkgError.message}` },
-        500,
-      );
-    }
-
-    const pkg = data as SkinPackageRow | null;
     if (!pkg) {
       return jsonResponse(
         { error: "Requested skin package was not found." },
@@ -149,10 +174,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
         : skin.heroes
       : null;
 
-    if (!skin || !skin.is_published) {
+    if (!skin) {
       return jsonResponse(
-        { error: "This skin is not currently published." },
-        403,
+        { error: "Linked skin record was not found." },
+        404,
       );
     }
 
@@ -163,10 +188,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
       );
     }
 
-    if (pkg.publication_status !== "published") {
+    if (!isPackagePublished(pkg)) {
       return jsonResponse(
         {
-          error: `This package is not published (status: ${pkg.publication_status}).`,
+          error: `This package is not published (status: ${pkg.publication_status ?? "unpublished"}).`,
         },
         403,
       );

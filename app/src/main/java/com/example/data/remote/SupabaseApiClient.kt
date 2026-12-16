@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import okhttp3.CacheControl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -40,6 +41,12 @@ class SupabaseApiClient(
     private val json: Json = Json {
         ignoreUnknownKeys = true
         isLenient = true
+    },
+    private val baseUrlProvider: () -> String = { SupabaseConfig.url },
+    private val anonKeyProvider: () -> String = { SupabaseConfig.anonKey },
+    private val configuredProvider: () -> Boolean = { SupabaseConfig.isConfigured },
+    private val publicAssetUrlProvider: (String, String?) -> String? = { bucket, path ->
+        SupabaseConfig.publicAssetUrl(bucket, path)
     }
 ) : SupabaseCatalogueService {
 
@@ -47,11 +54,11 @@ class SupabaseApiClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 
-    override fun isConfigured(): Boolean = SupabaseConfig.isConfigured
+    override fun isConfigured(): Boolean = configuredProvider()
 
     private fun requireConfigured() {
         SupabaseConfig.logDiagnosticsOnce()
-        if (!SupabaseConfig.isConfigured) {
+        if (!configuredProvider()) {
             throw SupabaseNotConfiguredException(
                 "Supabase BuildConfig is not configured (${SupabaseConfig.safeDiagnosticSummary()}). Rebuild with valid SUPABASE_URL and SUPABASE_ANON_KEY."
             )
@@ -59,11 +66,14 @@ class SupabaseApiClient(
     }
 
     private fun baseRequestBuilder(fullUrl: String, deviceId: String? = null): Request.Builder {
+        val key = anonKeyProvider()
         val builder = Request.Builder()
             .url(fullUrl)
-            .header("apikey", SupabaseConfig.anonKey)
-            .header("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+            .header("apikey", key)
+            .header("Authorization", "Bearer $key")
             .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .cacheControl(CacheControl.FORCE_NETWORK)
         if (!deviceId.isNullOrBlank()) {
             builder.header("x-device-id", deviceId)
         }
@@ -72,10 +82,10 @@ class SupabaseApiClient(
 
     override suspend fun fetchAppConfig(): AppBackendConfig = withContext(Dispatchers.IO) {
         SupabaseConfig.logDiagnosticsOnce()
-        if (!SupabaseConfig.isConfigured) {
+        if (!configuredProvider()) {
             return@withContext AppBackendConfig(isConfigured = false)
         }
-        val endpoint = "${SupabaseConfig.url}/rest/v1/app_settings?select=key,value&is_public=eq.true"
+        val endpoint = "${baseUrlProvider()}/rest/v1/app_settings?select=key,value&is_public=eq.true"
         val request = baseRequestBuilder(endpoint).get().build()
         val body = executeForBody(request)
         val settings = json.decodeFromString<List<AppSettingDto>>(body)
@@ -109,7 +119,7 @@ class SupabaseApiClient(
                                         title = dto.title,
                                         subtitle = dto.subtitle,
                                         badge = dto.badge,
-                                        imageUrl = SupabaseConfig.publicAssetUrl("skin-artwork", dto.imageUrl),
+                                        imageUrl = publicAssetUrlProvider("skin-artwork", dto.imageUrl),
                                         targetHeroId = dto.targetHeroId
                                     )
                                 )
@@ -131,7 +141,7 @@ class SupabaseApiClient(
 
     override suspend fun fetchPublishedHeroes(offset: Int, limit: Int): List<Hero> = withContext(Dispatchers.IO) {
         requireConfigured()
-        val endpoint = "${SupabaseConfig.url}/rest/v1/heroes" +
+        val endpoint = "${baseUrlProvider()}/rest/v1/heroes" +
             "?select=id,slug,name,title,portrait_path,splash_path,sort_order,hero_roles(role)" +
             "&is_published=eq.true" +
             "&order=sort_order.asc,name.asc"
@@ -150,12 +160,10 @@ class SupabaseApiClient(
 
     override suspend fun fetchPublishedSkins(offset: Int, limit: Int): List<Skin> = withContext(Dispatchers.IO) {
         requireConfigured()
-        val endpoint = "${SupabaseConfig.url}/rest/v1/skins" +
-            "?select=id,hero_id,name,rarity,artwork_path,is_featured,install_count,is_published,created_at," +
-            "heroes!inner(name,is_published)," +
-            "skin_packages(id,skin_id,storage_path,version,file_size,sha256_checksum,compatibility_status,publication_status,game_version,release_notes,created_at)" +
-            "&is_published=eq.true" +
-            "&heroes.is_published=eq.true" +
+        val endpoint = "${baseUrlProvider()}/rest/v1/skin_packages" +
+            "?select=*,skins!inner(id,hero_id,name,rarity,artwork_path,is_featured,install_count,is_published,created_at," +
+            "heroes!inner(name,is_published))" +
+            "&skins.heroes.is_published=eq.true" +
             "&order=created_at.desc"
 
         val rangeEnd = offset + limit - 1
@@ -166,31 +174,30 @@ class SupabaseApiClient(
             .build()
 
         val body = executeForBody(request)
-        val dtos = json.decodeFromString<List<SkinDto>>(body)
-        dtos.map { it.toDomain() }
+        val dtos = json.decodeFromString<List<SkinPackageDto>>(body)
+        mapPublishedPackagesToSkins(dtos)
     }
 
     override suspend fun fetchSkinsForHero(heroId: String): List<Skin> = withContext(Dispatchers.IO) {
         requireConfigured()
-        val endpoint = "${SupabaseConfig.url}/rest/v1/skins" +
-            "?select=id,hero_id,name,rarity,artwork_path,is_featured,install_count,is_published,created_at," +
-            "heroes(name)," +
-            "skin_packages(id,skin_id,storage_path,version,file_size,sha256_checksum,compatibility_status,publication_status,game_version,release_notes,created_at)" +
-            "&hero_id=eq.$heroId" +
-            "&is_published=eq.true" +
+        val endpoint = "${baseUrlProvider()}/rest/v1/skin_packages" +
+            "?select=*,skins!inner(id,hero_id,name,rarity,artwork_path,is_featured,install_count,is_published,created_at," +
+            "heroes!inner(name,is_published))" +
+            "&skins.hero_id=eq.$heroId" +
+            "&skins.heroes.is_published=eq.true" +
             "&order=created_at.desc"
 
         val request = baseRequestBuilder(endpoint).get().build()
         val body = executeForBody(request)
-        val dtos = json.decodeFromString<List<SkinDto>>(body)
-        dtos.map { it.toDomain() }
+        val dtos = json.decodeFromString<List<SkinPackageDto>>(body)
+        mapPublishedPackagesToSkins(dtos)
     }
 
     override suspend fun authorizePackageDownloadUrl(pkg: SkinPackage): String = withContext(Dispatchers.IO) {
         requireConfigured()
 
         // 1. Preferred: authorized Supabase Edge Function for private 'moba-skins' bucket
-        val fnEndpoint = "${SupabaseConfig.url}/functions/v1/get-skin-download-url"
+        val fnEndpoint = "${baseUrlProvider()}/functions/v1/get-skin-download-url"
         val payload = json.encodeToString(
             SignedDownloadRequestDto.serializer(),
             SignedDownloadRequestDto(packageId = pkg.id, skinId = pkg.skinId)
@@ -220,7 +227,7 @@ class SupabaseApiClient(
 
         // 2. Fallback: Storage sign endpoint (if RLS policy permits signed URL creation)
         val cleanPath = pkg.storagePath.trimStart('/')
-        val signEndpoint = "${SupabaseConfig.url}/storage/v1/object/sign/moba-skins/$cleanPath"
+        val signEndpoint = "${baseUrlProvider()}/storage/v1/object/sign/moba-skins/$cleanPath"
         val signRequest = baseRequestBuilder(signEndpoint)
             .post("""{"expiresIn":300}""".toRequestBody(JSON_MEDIA))
             .build()
@@ -243,8 +250,8 @@ class SupabaseApiClient(
         deviceId: String,
         payload: InstallationHistoryInsertDto
     ): String? = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) return@withContext null
-        val endpoint = "${SupabaseConfig.url}/rest/v1/installation_history"
+        if (!configuredProvider()) return@withContext null
+        val endpoint = "${baseUrlProvider()}/rest/v1/installation_history"
         val bodyJson = json.encodeToString(InstallationHistoryInsertDto.serializer(), payload)
         val request = baseRequestBuilder(endpoint, deviceId = deviceId)
             .header("Prefer", "return=representation")
@@ -262,11 +269,12 @@ class SupabaseApiClient(
     }
 
     private fun normalizeSignedUrl(rawUrl: String): String {
+        val url = baseUrlProvider()
         return when {
             rawUrl.startsWith("https://") || rawUrl.startsWith("http://") -> rawUrl
-            rawUrl.startsWith("/storage/v1/") -> "${SupabaseConfig.url}$rawUrl"
-            rawUrl.startsWith("/") -> "${SupabaseConfig.url}/storage/v1$rawUrl"
-            else -> "${SupabaseConfig.url}/storage/v1/$rawUrl"
+            rawUrl.startsWith("/storage/v1/") -> "$url$rawUrl"
+            rawUrl.startsWith("/") -> "$url/storage/v1$rawUrl"
+            else -> "$url/storage/v1/$rawUrl"
         }
     }
 
@@ -291,46 +299,63 @@ class SupabaseApiClient(
             name = name,
             title = title,
             roles = roles,
-            portraitUrl = SupabaseConfig.publicAssetUrl("hero-assets", portraitPath),
-            splashUrl = SupabaseConfig.publicAssetUrl("hero-assets", splashPath),
+            portraitUrl = publicAssetUrlProvider("hero-assets", portraitPath),
+            splashUrl = publicAssetUrlProvider("hero-assets", splashPath),
             sortOrder = sortOrder
         )
     }
 
-    private fun SkinDto.toDomain(): Skin {
-        val packages = skinPackages
-            .filter { PublicationStatus.fromRaw(it.publicationStatus) == PublicationStatus.PUBLISHED }
-            .sortedByDescending { it.createdAt ?: "" }
+    private fun mapPublishedPackagesToSkins(packages: List<SkinPackageDto>): List<Skin> {
+        val groupedBySkin = LinkedHashMap<String, MutableList<SkinPackageDto>>()
+        for (pkg in packages) {
+            if (!pkg.isPackagePublished()) continue
+            val skin = pkg.skins ?: continue
+            if (skin.heroes?.isPublished == false) continue
+            groupedBySkin.getOrPut(pkg.skinId) { mutableListOf() }.add(pkg)
+        }
 
-        val bestPackage = packages.firstOrNull {
-            CompatibilityStatus.fromRaw(it.compatibilityStatus) == CompatibilityStatus.COMPATIBLE
-        } ?: packages.firstOrNull()
+        return groupedBySkin.values.mapNotNull { pkgList ->
+            val sorted = pkgList.sortedByDescending { it.createdAt ?: "" }
+            val bestPackage = sorted.firstOrNull {
+                CompatibilityStatus.fromRaw(it.compatibilityStatus) == CompatibilityStatus.COMPATIBLE
+            } ?: sorted.firstOrNull() ?: return@mapNotNull null
 
-        return Skin(
+            val skinMeta = bestPackage.skins ?: return@mapNotNull null
+            Skin(
+                id = skinMeta.id,
+                heroId = skinMeta.heroId,
+                heroName = skinMeta.heroes?.name.orEmpty(),
+                name = skinMeta.name,
+                rarity = skinMeta.rarity,
+                artworkUrl = publicAssetUrlProvider("skin-artwork", skinMeta.artworkPath),
+                isFeatured = skinMeta.isFeatured,
+                installCount = skinMeta.installCount,
+                // Preserve the linked skin's actual publication flag unchanged.
+                isPublished = skinMeta.isPublished,
+                createdAt = skinMeta.createdAt,
+                activePackage = bestPackage.toDomain()
+            )
+        }
+    }
+
+    private fun SkinPackageDto.toDomain(): SkinPackage {
+        val resolvedStatus = if (isPackagePublished()) {
+            PublicationStatus.PUBLISHED
+        } else {
+            PublicationStatus.fromRaw(publicationStatus)
+        }
+        return SkinPackage(
             id = id,
-            heroId = heroId,
-            heroName = heroes?.name.orEmpty(),
-            name = name,
-            rarity = rarity,
-            artworkUrl = SupabaseConfig.publicAssetUrl("skin-artwork", artworkPath),
-            isFeatured = isFeatured,
-            installCount = installCount,
-            isPublished = isPublished,
-            createdAt = createdAt,
-            activePackage = bestPackage?.let { pkg ->
-                SkinPackage(
-                    id = pkg.id,
-                    skinId = pkg.skinId,
-                    storagePath = pkg.storagePath,
-                    version = pkg.version,
-                    fileSize = pkg.fileSize,
-                    sha256Checksum = pkg.sha256Checksum,
-                    compatibilityStatus = CompatibilityStatus.fromRaw(pkg.compatibilityStatus),
-                    publicationStatus = PublicationStatus.fromRaw(pkg.publicationStatus),
-                    gameVersion = pkg.gameVersion,
-                    releaseNotes = pkg.releaseNotes
-                )
-            }
+            skinId = skinId,
+            storagePath = storagePath,
+            version = version,
+            fileSize = fileSize,
+            sha256Checksum = sha256Checksum,
+            compatibilityStatus = CompatibilityStatus.fromRaw(compatibilityStatus),
+            publicationStatus = resolvedStatus,
+            gameVersion = gameVersion,
+            releaseNotes = releaseNotes,
+            createdAt = createdAt
         )
     }
 }

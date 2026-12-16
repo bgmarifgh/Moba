@@ -23,7 +23,22 @@ data class HeroDto(
 
 @Serializable
 data class HeroNameNestedDto(
-    val name: String
+    val name: String,
+    @SerialName("is_published") val isPublished: Boolean = true
+)
+
+@Serializable
+data class SkinNestedDto(
+    val id: String,
+    @SerialName("hero_id") val heroId: String,
+    val name: String,
+    val rarity: String = "Standard",
+    @SerialName("artwork_path") val artworkPath: String? = null,
+    @SerialName("is_featured") val isFeatured: Boolean = false,
+    @SerialName("install_count") val installCount: Long = 0L,
+    @SerialName("is_published") val isPublished: Boolean = false,
+    @SerialName("created_at") val createdAt: String = "",
+    val heroes: HeroNameNestedDto? = null
 )
 
 @Serializable
@@ -35,11 +50,18 @@ data class SkinPackageDto(
     @SerialName("file_size") val fileSize: Long,
     @SerialName("sha256_checksum") val sha256Checksum: String,
     @SerialName("compatibility_status") val compatibilityStatus: String,
-    @SerialName("publication_status") val publicationStatus: String,
+    @SerialName("publication_status") val publicationStatus: String? = null,
+    @SerialName("is_published") val isPublished: Boolean? = null,
     @SerialName("game_version") val gameVersion: String? = null,
     @SerialName("release_notes") val releaseNotes: String? = null,
-    @SerialName("created_at") val createdAt: String? = null
-)
+    @SerialName("created_at") val createdAt: String? = null,
+    val skins: SkinNestedDto? = null
+) {
+    fun isPackagePublished(): Boolean {
+        if (isPublished == true) return true
+        return publicationStatus.equals("published", ignoreCase = true)
+    }
+}
 
 @Serializable
 data class SkinDto(

@@ -240,10 +240,20 @@ create policy "Public read published skins"
     on public.skins for select
     to anon, authenticated
     using (
-        is_published = true
-        and exists (
+        exists (
             select 1 from public.heroes h
             where h.id = skins.hero_id and h.is_published = true
+        )
+        and (
+            is_published = true
+            or exists (
+                select 1 from public.skin_packages sp
+                where sp.skin_id = skins.id
+                  and (
+                      coalesce(to_jsonb(sp) ->> 'publication_status', '') = 'published'
+                      or coalesce((to_jsonb(sp) ->> 'is_published')::boolean, false) = true
+                  )
+            )
         )
     );
 
@@ -252,12 +262,14 @@ create policy "Public read published skin packages metadata"
     on public.skin_packages for select
     to anon, authenticated
     using (
-        publication_status = 'published'
+        (
+            coalesce(to_jsonb(skin_packages) ->> 'publication_status', '') = 'published'
+            or coalesce((to_jsonb(skin_packages) ->> 'is_published')::boolean, false) = true
+        )
         and exists (
             select 1 from public.skins s
             join public.heroes h on h.id = s.hero_id
             where s.id = skin_packages.skin_id
-              and s.is_published = true
               and h.is_published = true
         )
     );
