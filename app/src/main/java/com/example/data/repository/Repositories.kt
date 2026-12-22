@@ -12,6 +12,7 @@ import com.example.core.model.InstallPhase
 import com.example.core.model.InstallProgressState
 import com.example.core.model.SafBackendStatus
 import com.example.core.model.Skin
+import com.example.core.model.SkinPackage
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
 import com.example.data.local.BackupDao
@@ -21,8 +22,10 @@ import com.example.data.local.InstallationHistoryEntity
 import com.example.data.local.InstalledSkinDao
 import com.example.data.local.InstalledSkinEntity
 import com.example.data.local.PreferencesRepository
+import com.example.data.remote.CatalogueApiService
 import com.example.data.remote.InstallationHistoryInsertDto
-import com.example.data.remote.SupabaseCatalogueService
+import com.example.data.remote.NeonApiClient
+import com.example.data.remote.PaginatedResult
 import com.example.data.storage.BackupAndInstallEngine
 import com.example.data.storage.ChecksumMismatchException
 import com.example.data.storage.ChecksumVerifier
@@ -48,25 +51,43 @@ import java.io.File
 import java.io.IOException
 
 class CatalogueRepository(
-    private val service: SupabaseCatalogueService
+    private val service: CatalogueApiService
 ) {
     fun isBackendConfigured(): Boolean = service.isConfigured()
 
+    suspend fun checkHealth(): Boolean = service.checkHealth()
+
     suspend fun loadAppConfig(): AppBackendConfig = service.fetchAppConfig()
 
-    suspend fun loadHeroes(offset: Int = 0, limit: Int = 100): List<Hero> =
-        service.fetchPublishedHeroes(offset, limit)
+    suspend fun loadAllHeroes(pageSize: Int = NeonApiClient.DEFAULT_PAGE_SIZE): PaginatedResult<Hero> =
+        service.fetchAllPublishedHeroes(pageSize = pageSize)
 
-    suspend fun loadPublishedSkins(offset: Int = 0, limit: Int = 200): List<Skin> =
-        service.fetchPublishedSkins(offset, limit)
+    suspend fun loadAllSkins(
+        pageSize: Int = NeonApiClient.DEFAULT_PAGE_SIZE,
+        heroId: String? = null
+    ): PaginatedResult<Skin> =
+        service.fetchAllPublishedSkins(pageSize = pageSize, heroId = heroId)
 
     suspend fun loadSkinsForHero(heroId: String): List<Skin> =
         service.fetchSkinsForHero(heroId)
+
+    suspend fun loadPackages(
+        skinId: String? = null,
+        page: Int = 1,
+        limit: Int = NeonApiClient.DEFAULT_PAGE_SIZE
+    ): List<SkinPackage> =
+        service.fetchAllPackages(skinId = skinId, pageSize = limit).items
+
+    suspend fun loadAllPackages(
+        skinId: String? = null,
+        pageSize: Int = NeonApiClient.DEFAULT_PAGE_SIZE
+    ): PaginatedResult<SkinPackage> =
+        service.fetchAllPackages(skinId = skinId, pageSize = pageSize)
 }
 
 class SkinInstallationRepository(
     private val context: Context,
-    private val supabaseService: SupabaseCatalogueService,
+    private val apiService: CatalogueApiService,
     private val storageAccessHelper: StorageAccessHelper,
     private val packageDownloader: PackageDownloader,
     private val backupAndInstallEngine: BackupAndInstallEngine,
@@ -162,7 +183,8 @@ class SkinInstallationRepository(
                     totalBytes = pkg.fileSize,
                     statusDetail = "Preparing package download…"
                 )
-                val signedUrl = supabaseService.authorizePackageDownloadUrl(pkg)
+                val deviceId = preferencesRepository.getOrCreateDeviceId()
+                val signedUrl = apiService.authorizePackageDownloadUrl(pkg, deviceId)
 
                 // 3 & 4. Download ZIP with streaming progress & Range resume
                 currentPhase = InstallPhase.DOWNLOADING
@@ -473,7 +495,7 @@ class SkinInstallationRepository(
         )
         runCatching {
             val deviceId = preferencesRepository.getOrCreateDeviceId()
-            val remoteId = supabaseService.recordInstallationHistory(
+            val remoteId = apiService.recordInstallationHistory(
                 deviceId = deviceId,
                 payload = InstallationHistoryInsertDto(
                     deviceId = deviceId,

@@ -40,26 +40,22 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x ./gradlew
 
-      - name: Prepare .env and validate Supabase Actions secrets
-        id: supabase_env
+      - name: Prepare .env and validate backend API URL secret
+        id: backend_env
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          BACKEND_API_BASE_URL: ${{ secrets.BACKEND_API_BASE_URL }}
         run: |
-          URL_LEN=${#SUPABASE_URL}
-          KEY_LEN=${#SUPABASE_ANON_KEY}
+          URL_LEN=${#BACKEND_API_BASE_URL}
           HAS_URL=false
-          HAS_KEY=false
           if [ "$URL_LEN" -gt 0 ]; then HAS_URL=true; fi
-          if [ "$KEY_LEN" -gt 0 ]; then HAS_KEY=true; fi
-          echo "GitHub Actions Secrets check: SUPABASE_URL(present=${HAS_URL}, length=${URL_LEN}), SUPABASE_ANON_KEY(present=${HAS_KEY}, length=${KEY_LEN})"
-          if [ "$HAS_URL" = "true" ] && [ "$HAS_KEY" = "true" ]; then
-            printf "SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n" "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > .env
-            echo "has_supabase=true" >> "$GITHUB_OUTPUT"
+          echo "GitHub Actions Secrets check: BACKEND_API_BASE_URL(present=${HAS_URL}, length=${URL_LEN})"
+          if [ "$HAS_URL" = "true" ]; then
+            printf "BACKEND_API_BASE_URL=%s\n" "$BACKEND_API_BASE_URL" > .env
+            echo "has_backend=true" >> "$GITHUB_OUTPUT"
           else
             cp .env.example .env
-            echo "has_supabase=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::SUPABASE_URL or SUPABASE_ANON_KEY secret is missing; release APK will use placeholder values from .env.example."
+            echo "has_backend=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::BACKEND_API_BASE_URL secret is missing; release APK will use placeholder value from .env.example."
           fi
 
       - name: Configure release signing or unsigned CI init script
@@ -111,28 +107,26 @@ jobs:
 
       - name: Run unit tests and assemble Release APK
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          BACKEND_API_BASE_URL: ${{ secrets.BACKEND_API_BASE_URL }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           ./gradlew --init-script "${{ runner.temp }}/ci-signing.init.gradle" :app:testDebugUnitTest :app:assembleRelease --stacktrace --no-daemon --no-configuration-cache
 
-      - name: Verify generated Release BuildConfig contains Supabase configuration
+      - name: Verify generated Release BuildConfig contains backend API URL
         run: |
           BC="app/build/generated/source/buildConfig/release/com/example/BuildConfig.java"
           if [ ! -f "$BC" ]; then
             echo "::error::Generated Release BuildConfig.java not found at $BC"
             exit 1
           fi
-          grep -q 'String SUPABASE_URL =' "$BC"
-          grep -q 'String SUPABASE_ANON_KEY =' "$BC"
-          if [ "${{ steps.supabase_env.outputs.has_supabase }}" = "true" ]; then
-            if grep -q 'your-project-ref' "$BC" || grep -q 'your-supabase-anon-key' "$BC"; then
-              echo "::error::Generated Release BuildConfig.java still contains placeholder Supabase values despite GitHub Secrets being set!"
+          grep -q 'String BACKEND_API_BASE_URL =' "$BC"
+          if [ "${{ steps.backend_env.outputs.has_backend }}" = "true" ]; then
+            if grep -q 'your-backend-host' "$BC"; then
+              echo "::error::Generated Release BuildConfig.java still contains placeholder backend URL despite GitHub Secret being set!"
               exit 1
             fi
-            echo "Verified generated Release BuildConfig contains non-placeholder Supabase credentials."
+            echo "Verified generated Release BuildConfig contains non-placeholder BACKEND_API_BASE_URL."
           fi
 
       - name: Normalize release APK filename

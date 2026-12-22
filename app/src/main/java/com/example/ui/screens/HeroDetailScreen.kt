@@ -48,8 +48,10 @@ import coil.compose.AsyncImage
 import com.example.core.model.CompatibilityStatus
 import com.example.core.model.Hero
 import com.example.core.model.Skin
+import com.example.core.model.SkinPackageStatus
 import com.example.core.model.StorageAccessState
 import com.example.data.local.InstalledSkinEntity
+import com.example.ui.components.CircularHeroPortrait
 import com.example.ui.components.CrimsonPrimaryButton
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlassCard
@@ -108,19 +110,18 @@ fun HeroDetailScreen(
         contentPadding = PaddingValues(bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hero Splash Artwork Header
+        // Hero Splash Artwork Header with Circular Portrait
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(276.dp)
+                    .height(228.dp)
                     .background(GraphiteElevated)
             ) {
-                val artUrl = hero.splashUrl ?: hero.portraitUrl
-                if (!artUrl.isNullOrBlank()) {
+                if (!hero.splashUrl.isNullOrBlank()) {
                     AsyncImage(
-                        model = artUrl,
-                        contentDescription = hero.name,
+                        model = hero.splashUrl,
+                        contentDescription = "${hero.name} splash artwork",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -131,8 +132,8 @@ fun HeroDetailScreen(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    ObsidianBlack.copy(alpha = 0.4f),
-                                    Color.Transparent,
+                                    ObsidianBlack.copy(alpha = 0.35f),
+                                    CharcoalBase.copy(alpha = 0.72f),
                                     ObsidianBlack.copy(alpha = 0.96f)
                                 )
                             )
@@ -157,32 +158,48 @@ fun HeroDetailScreen(
                     )
                 }
 
-                Column(
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        hero.roles.forEach { role ->
-                            StatusBadge(
-                                text = role.label.uppercase(),
-                                containerColor = CrimsonAccent,
-                                contentColor = TextPureWhite
+                    CircularHeroPortrait(
+                        imageUrl = hero.portraitUrl,
+                        heroName = hero.name,
+                        size = 76.dp,
+                        borderWidth = 2.dp,
+                        borderColor = CrimsonAccent.copy(alpha = 0.65f)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            hero.roles.forEach { role ->
+                                StatusBadge(
+                                    text = role.label.uppercase(),
+                                    containerColor = CrimsonAccent,
+                                    contentColor = TextPureWhite
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = hero.name,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = TextPureWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!hero.title.isNullOrBlank()) {
+                            Text(
+                                text = hero.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSilver,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = hero.name,
-                        style = MaterialTheme.typography.displaySmall,
-                        color = TextPureWhite
-                    )
-                    if (!hero.title.isNullOrBlank()) {
-                        Text(
-                            text = hero.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSilver
-                        )
                     }
                 }
             }
@@ -355,10 +372,20 @@ private fun SkinGalleryCard(
                                 contentColor = TextPureWhite
                             )
                         } else {
+                            val badgeText = when (skin.packageStatus) {
+                                SkinPackageStatus.PENDING_SYNC -> "PENDING SYNC"
+                                SkinPackageStatus.VERIFICATION_FAILED -> "CHECK FAILED"
+                                else -> "UNAVAILABLE"
+                            }
+                            val badgeColor = when (skin.packageStatus) {
+                                SkinPackageStatus.PENDING_SYNC -> AmberWarning
+                                SkinPackageStatus.VERIFICATION_FAILED -> ErrorRed
+                                else -> ErrorRed
+                            }
                             StatusBadge(
-                                text = "UNAVAILABLE",
-                                containerColor = ErrorRed,
-                                contentColor = ErrorRed
+                                text = badgeText,
+                                containerColor = badgeColor,
+                                contentColor = badgeColor
                             )
                         }
                     }
@@ -370,9 +397,15 @@ private fun SkinGalleryCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSilver
                         )
-                    } else {
+                    } else if (!skin.hasPackage || skin.packageStatus == SkinPackageStatus.NO_PACKAGE) {
                         Text(
                             text = "No published package available",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSilver
+                        )
+                    } else {
+                        Text(
+                            text = skin.packageStatus.label,
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSilver
                         )
@@ -380,11 +413,18 @@ private fun SkinGalleryCard(
                 }
             }
 
-            if (pkg != null && !pkg.isInstallable) {
-                val reason = when {
-                    pkg.compatibilityStatus != CompatibilityStatus.COMPATIBLE ->
-                        "Package marked ${pkg.compatibilityStatus.label.lowercase()} for current game version."
-                    else -> "Package is not published for installation."
+            if (pkg != null && !skin.isAvailableToInstall) {
+                val reason = when (skin.packageStatus) {
+                    SkinPackageStatus.PENDING_SYNC ->
+                        "Package sync is in progress. It will be installable once verified in storage."
+                    SkinPackageStatus.VERIFICATION_FAILED ->
+                        pkg.lastError?.takeIf { it.isNotBlank() }
+                            ?: "Package verification failed and cannot be installed yet."
+                    else -> when {
+                        pkg.compatibilityStatus != CompatibilityStatus.COMPATIBLE ->
+                            "Package marked ${pkg.compatibilityStatus.label.lowercase()} for current game version."
+                        else -> "Package is not currently downloadable for installation."
+                    }
                 }
                 Text(
                     text = reason,

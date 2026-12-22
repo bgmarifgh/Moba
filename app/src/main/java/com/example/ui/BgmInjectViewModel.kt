@@ -7,9 +7,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.BgmInjectApplication
 import com.example.core.model.AppBackendConfig
+import com.example.core.model.CatalogueSyncDiagnostics
 import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
 import com.example.core.model.Hero
+import com.example.core.model.InjectionAdGate
+import com.example.core.model.InjectionAdGateState
+import com.example.core.model.InjectionAdTapAction
+import com.example.core.model.InstallPhase
 import com.example.core.model.InstallProgressState
 import com.example.core.model.SafBackendStatus
 import com.example.core.model.ShizukuStatus
@@ -20,7 +25,8 @@ import com.example.core.model.ThemePreference
 import com.example.data.local.BackupFileEntity
 import com.example.data.local.InstallationHistoryEntity
 import com.example.data.local.InstalledSkinEntity
-import com.example.data.remote.SupabaseNotConfiguredException
+import com.example.data.remote.BackendNotConfiguredException
+import com.example.data.remote.buildSyncDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,6 +49,7 @@ data class CatalogueUiState(
     val appConfig: AppBackendConfig = AppBackendConfig(isConfigured = false),
     val heroes: List<Hero> = emptyList(),
     val skins: List<Skin> = emptyList(),
+    val syncDiagnostics: CatalogueSyncDiagnostics? = null,
     val isRefreshing: Boolean = false
 ) {
     val featuredSkins: List<Skin>
@@ -100,6 +107,9 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     private val _pendingConfirmation = MutableStateFlow<Pair<Hero, Skin>?>(null)
     val pendingConfirmation: StateFlow<Pair<Hero, Skin>?> = _pendingConfirmation.asStateFlow()
 
+    private val _adGateState = MutableStateFlow(InjectionAdGateState())
+    val adGateState: StateFlow<InjectionAdGateState> = _adGateState.asStateFlow()
+
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
 
@@ -150,6 +160,13 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         refreshCatalogue()
+        viewModelScope.launch {
+            installRepository.installState.collect { state ->
+                if (state.phase in setOf(InstallPhase.COMPLETED, InstallPhase.FAILED, InstallPhase.CANCELLED)) {
+                    _adGateState.value = InjectionAdGate.reset()
+                }
+            }
+        }
         viewModelScope.launch {
             shizukuManager.refreshStatusAndAutoBindIfReady()
             refreshStorageAndMetrics()
@@ -219,25 +236,72 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
             try {
                 val config = catalogueRepository.loadAppConfig()
-                val heroes = catalogueRepository.loadHeroes(offset = 0, limit = 300)
-                val skins = catalogueRepository.loadPublishedSkins(offset = 0, limit = 10000)
-                _catalogueState.value = CatalogueUiState(
-                    status = CatalogueStatus.Ready,
-                    appConfig = config,
-                    heroes = heroes,
-                    skins = skins,
-                    isRefreshing = false
-                )
-            } catch (_: SupabaseNotConfiguredException) {
+                val heroesResult = catalogueRepository.loadAllHeroes()
+                val skinsResult = catalogueRepository.loadAllSkins()
+                val packagesResult = runCatching { catalogueRepository.loadAllPackages() }.getOrNull()
+                val diagnostics = buildSyncDiagnostics(heroesResult, skinsResult, packagesResult)
+
+                val syncIncomplete = !heroesResult.isComplete || !skinsResult.isComplete ||
+                    heroesResult.failedPages > 0 || skinsResult.failedPages > 0
+                val hasExistingCatalogue = _catalogueState.value.heroes.isNotEmpty() || _catalogueState.value.skins.isNotEmpty()
+
+                if (syncIncomplete) {
+                    val errorSummary = diagnostics.lastError
+                        ?: "Catalogue sync was incomplete (${diagnostics.heroesLoaded}/${diagnostics.totalRemoteHeroes} heroes, ${diagnostics.skinsLoaded}/${diagnostics.totalRemoteSkins} skins)."
+                    if (hasExistingCatalogue) {
+                        _catalogueState.value = _catalogueState.value.copy(
+                            status = CatalogueStatus.Ready,
+                            appConfig = config,
+                            syncDiagnostics = diagnostics,
+                            isRefreshing = false
+                        )
+                        _actionMessage.value = "Refresh incomplete; keeping previously loaded catalogue. $errorSummary"
+                    } else if (heroesResult.items.isNotEmpty() || skinsResult.items.isNotEmpty()) {
+                        _catalogueState.value = CatalogueUiState(
+                            status = CatalogueStatus.Ready,
+                            appConfig = config,
+                            heroes = heroesResult.items,
+                            skins = skinsResult.items,
+                            syncDiagnostics = diagnostics,
+                            isRefreshing = false
+                        )
+                        _actionMessage.value = "Partial catalogue loaded (${diagnostics.skinsLoaded}/${diagnostics.totalRemoteSkins} skins). $errorSummary"
+                    } else {
+                        _catalogueState.value = _catalogueState.value.copy(
+                            status = CatalogueStatus.Error(errorSummary),
+                            appConfig = config,
+                            syncDiagnostics = diagnostics,
+                            isRefreshing = false
+                        )
+                    }
+                } else {
+                    _catalogueState.value = CatalogueUiState(
+                        status = CatalogueStatus.Ready,
+                        appConfig = config,
+                        heroes = heroesResult.items,
+                        skins = skinsResult.items,
+                        syncDiagnostics = diagnostics,
+                        isRefreshing = false
+                    )
+                }
+            } catch (_: BackendNotConfiguredException) {
                 _catalogueState.value = _catalogueState.value.copy(
                     status = CatalogueStatus.NotConfigured,
                     isRefreshing = false
                 )
             } catch (t: Throwable) {
-                _catalogueState.value = _catalogueState.value.copy(
-                    status = CatalogueStatus.Error(t.message ?: "Unable to load skin catalogue."),
-                    isRefreshing = false
-                )
+                val hasExistingCatalogue = _catalogueState.value.heroes.isNotEmpty() || _catalogueState.value.skins.isNotEmpty()
+                if (hasExistingCatalogue) {
+                    _catalogueState.value = _catalogueState.value.copy(
+                        isRefreshing = false
+                    )
+                    _actionMessage.value = t.message ?: "Unable to refresh catalogue; keeping previous data."
+                } else {
+                    _catalogueState.value = _catalogueState.value.copy(
+                        status = CatalogueStatus.Error(t.message ?: "Unable to load skin catalogue."),
+                        isRefreshing = false
+                    )
+                }
             }
         }
     }
@@ -258,6 +322,11 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
             shizukuManager.refreshStatusAndAutoBindIfReady()
             refreshStorageAndMetrics()
         }
+    }
+
+    fun onAppResumed() {
+        _adGateState.value = InjectionAdGate.onBrowserReturn(_adGateState.value)
+        refreshBackendsOnResume()
     }
 
     fun selectGameTarget(target: GameTarget) {
@@ -360,19 +429,47 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun requestInjectionConfirmation(hero: Hero, skin: Skin) {
+        val pkgId = skin.activePackage?.id
+        _adGateState.value = InjectionAdGate.syncSelectedSkin(_adGateState.value, skin.id, pkgId)
         _pendingConfirmation.value = hero to skin
         refreshGameDestinations()
     }
 
     fun dismissInjectionConfirmation() {
         _pendingConfirmation.value = null
+        _adGateState.value = InjectionAdGate.reset()
+    }
+
+    fun handleInjectionPrimaryTap(): InjectionAdTapAction {
+        val pending = _pendingConfirmation.value ?: return InjectionAdTapAction.IgnoreDuplicateTap
+        val skin = pending.second
+        val (nextState, action) = InjectionAdGate.onPrimaryTap(
+            current = _adGateState.value,
+            skinId = skin.id,
+            packageId = skin.activePackage?.id
+        )
+        _adGateState.value = nextState
+        if (action is InjectionAdTapAction.ProceedToInject) {
+            confirmAndStartInjection()
+        }
+        return action
+    }
+
+    fun onExternalAdLaunchFailed() {
+        _adGateState.value = InjectionAdGate.onBrowserLaunchFailed(_adGateState.value)
+        _actionMessage.value = "Unable to open browser. Please check your default browser app and try again."
     }
 
     fun confirmAndStartInjection() {
         val pending = _pendingConfirmation.value ?: return
         _pendingConfirmation.value = null
+        _adGateState.value = InjectionAdGate.reset()
         _showInstallSheet.value = true
         installRepository.startInjection(pending.first, pending.second, selectedGameTarget.value)
+    }
+
+    fun showMessage(message: String) {
+        _actionMessage.value = message
     }
 
     fun openInstallSheet() {
@@ -383,11 +480,13 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
         _showInstallSheet.value = false
         if (!installState.value.isRunning) {
             installRepository.resetInstallState()
+            _adGateState.value = InjectionAdGate.reset()
         }
         refreshStorageAndMetrics()
     }
 
     fun cancelActiveInstall() {
+        _adGateState.value = InjectionAdGate.reset()
         installRepository.cancelActiveInstall()
     }
 

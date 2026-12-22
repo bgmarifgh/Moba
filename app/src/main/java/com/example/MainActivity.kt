@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -62,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,8 +81,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.core.model.HeroRole
+import com.example.core.model.InjectionAdTapAction
 import com.example.core.model.RecommendedBackendAction
 import com.example.core.model.StorageMode
+import com.example.data.remote.BackendConfig
 import com.example.ui.BgmInjectViewModel
 import com.example.ui.components.InjectionConfirmationDialog
 import com.example.ui.components.InstallProgressSheet
@@ -165,7 +170,9 @@ private fun BgmInjectRoot(
     val storageMode by viewModel.storageMode.collectAsStateWithLifecycle()
     val selectedGameTarget by viewModel.selectedGameTarget.collectAsStateWithLifecycle()
     val gameDestinations by viewModel.gameDestinations.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
+    val adGateState by viewModel.adGateState.collectAsStateWithLifecycle()
     val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
     val safStatus by viewModel.safStatus.collectAsStateWithLifecycle()
     val installedSkins by viewModel.installedSkins.collectAsStateWithLifecycle()
@@ -184,12 +191,29 @@ private fun BgmInjectRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshBackendsOnResume()
+                viewModel.onAppResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun openExternalHttpsUrl(rawUrl: String): Boolean {
+        val safeUrl = BackendConfig.sanitizeStrictHttpsUrl(rawUrl)
+        if (safeUrl == null) {
+            viewModel.showMessage("Invalid or unsupported download link.")
+            return false
+        }
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrElse {
+            viewModel.showMessage("No browser available to open this link.")
+            false
         }
     }
 
@@ -338,6 +362,7 @@ private fun BgmInjectRoot(
                                 onBrowseAllHeroes = {
                                     navigateTopLevel(HeroesRoute())
                                 },
+                                onOpenUpdateUrl = { url -> openExternalHttpsUrl(url) },
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -452,10 +477,21 @@ private fun BgmInjectRoot(
             selectedGame = selectedGameTarget,
             gameDestinations = gameDestinations,
             storageState = storageState,
+            adGateState = adGateState,
             onSelectGame = viewModel::selectGameTarget,
             onRefreshDestinations = viewModel::refreshGameDestinations,
             onSetupStorageAccess = ::handleStorageSetupOrFix,
-            onConfirmInject = viewModel::confirmAndStartInjection,
+            onConfirmInject = {
+                when (val action = viewModel.handleInjectionPrimaryTap()) {
+                    is InjectionAdTapAction.OpenSmartlink -> {
+                        if (!openExternalHttpsUrl(action.url)) {
+                            viewModel.onExternalAdLaunchFailed()
+                        }
+                    }
+                    InjectionAdTapAction.IgnoreDuplicateTap -> Unit
+                    InjectionAdTapAction.ProceedToInject -> Unit
+                }
+            },
             onDismiss = viewModel::dismissInjectionConfirmation
         )
     }

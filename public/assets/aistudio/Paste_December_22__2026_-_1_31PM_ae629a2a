@@ -1,0 +1,1285 @@
+[{
+  "table_name": "admin_activity_logs",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "admin_user_id",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "admin_email",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "action",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "entity_type",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "entity_id",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "entity_label",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "status",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'success'::text"
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "details",
+  "data_type": "jsonb",
+  "is_nullable": "NO",
+  "column_default": "'{}'::jsonb"
+}, {
+  "table_name": "admin_activity_logs",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "admin_users",
+  "column_name": "user_id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "admin_users",
+  "column_name": "email",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "admin_users",
+  "column_name": "display_name",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "admin_users",
+  "column_name": "role",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'admin'::text"
+}, {
+  "table_name": "admin_users",
+  "column_name": "is_active",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "true"
+}, {
+  "table_name": "admin_users",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "admin_users",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "app_settings",
+  "column_name": "key",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "app_settings",
+  "column_name": "value",
+  "data_type": "jsonb",
+  "is_nullable": "NO",
+  "column_default": "'{}'::jsonb"
+}, {
+  "table_name": "app_settings",
+  "column_name": "is_public",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "true"
+}, {
+  "table_name": "app_settings",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "app_settings",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "hero_roles",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "hero_roles",
+  "column_name": "hero_id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "hero_roles",
+  "column_name": "role",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "hero_roles",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "heroes",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "heroes",
+  "column_name": "slug",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "heroes",
+  "column_name": "name",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "heroes",
+  "column_name": "title",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "heroes",
+  "column_name": "portrait_path",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "heroes",
+  "column_name": "splash_path",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "heroes",
+  "column_name": "is_published",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "false"
+}, {
+  "table_name": "heroes",
+  "column_name": "sort_order",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "heroes",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "heroes",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "installation_history",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "installation_history",
+  "column_name": "device_id",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "installation_history",
+  "column_name": "user_id",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "installation_history",
+  "column_name": "hero_id",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "installation_history",
+  "column_name": "skin_id",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "installation_history",
+  "column_name": "package_id",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "installation_history",
+  "column_name": "package_version",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "installation_history",
+  "column_name": "result",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "installation_history",
+  "column_name": "error_details",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "installation_history",
+  "column_name": "installed_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "id",
+  "data_type": "bigint",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "object_path",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "storage_project_id",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "bucket_name",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "file_size",
+  "data_type": "bigint",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "sha256",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": "now()"
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "content_type",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "source_provider",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "source_url",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "verified_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": "now()"
+}, {
+  "table_name": "moba_storage_objects",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "env_slot",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "project_id",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "bucket_name",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "region",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'ap-southeast-1'::text"
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "display_name",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "configured_capacity_bytes",
+  "data_type": "bigint",
+  "is_nullable": "NO",
+  "column_default": "'10737418240'::bigint"
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "used_bytes",
+  "data_type": "bigint",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "file_count",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "is_enabled",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "true"
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "is_healthy",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "false"
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "last_latency_ms",
+  "data_type": "integer",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "last_health_check_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "last_health_error",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_storage_destinations",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "job_key",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "entity_id",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "entity_label",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "hero_name",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "source_url",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "fallback_url",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "object_path",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "storage_project_id",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "bucket_name",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "status",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'pending'::text"
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "attempts",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "max_attempts",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "3"
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "file_size",
+  "data_type": "bigint",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "destination_size",
+  "data_type": "bigint",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "sha256",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "content_type",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "last_error",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "locked_by",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "locked_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "verified_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_sync_items",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "job_key",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "state",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'idle'::text"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "lock_token",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "lock_expires_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "pause_requested",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "false"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "total_items",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "completed_items",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "pending_items",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "missing_items",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "failed_items",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "total_bytes_transferred",
+  "data_type": "bigint",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "last_error",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "last_sync_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "started_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_jobs",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "job_key",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "level",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'info'::text"
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "action",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "entity_id",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "object_path",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "message",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "details",
+  "data_type": "jsonb",
+  "is_nullable": "NO",
+  "column_default": "'{}'::jsonb"
+}, {
+  "table_name": "neon_sync_logs",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "job_key",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "state",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'idle'::text"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "lock_token",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "lock_expires_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "pause_requested",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "false"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "batch_size",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "2"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "current_batch",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "current_package_id",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "current_package_label",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "total_packages",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "total_source_bytes",
+  "data_type": "bigint",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "transferred_files",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "transferred_bytes",
+  "data_type": "bigint",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "failed_files",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "remaining_files",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "last_error",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "last_sync_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_yuyu_sync_jobs",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "job_key",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'yuyu_packages'::text"
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "level",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'info'::text"
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "action",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "package_id",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "destination_bucket",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "message",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "details",
+  "data_type": "jsonb",
+  "is_nullable": "NO",
+  "column_default": "'{}'::jsonb"
+}, {
+  "table_name": "neon_yuyu_sync_logs",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "skin_id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "storage_path",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "version",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "file_size",
+  "data_type": "bigint",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "sha256_checksum",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "compatibility_status",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'compatible'::text"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "publication_status",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'draft'::text"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "game_version",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "release_notes",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "package_variant",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'default'::text"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "source_provider",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "source_reference",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "source_group_label",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "crc32",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "import_status",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'verified'::text"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "detected_paths",
+  "data_type": "jsonb",
+  "is_nullable": "NO",
+  "column_default": "'[]'::jsonb"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "yuyu_hero_id",
+  "data_type": "integer",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "yuyu_skin_id",
+  "data_type": "integer",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "asset_completeness",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'complete'::text"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "present_assets",
+  "data_type": "ARRAY",
+  "is_nullable": "NO",
+  "column_default": "'{}'::text[]"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "missing_assets",
+  "data_type": "ARRAY",
+  "is_nullable": "NO",
+  "column_default": "'{}'::text[]"
+}, {
+  "table_name": "skin_packages",
+  "column_name": "last_error",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skin_packages",
+  "column_name": "last_sync_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skins",
+  "column_name": "id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": "gen_random_uuid()"
+}, {
+  "table_name": "skins",
+  "column_name": "hero_id",
+  "data_type": "uuid",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "skins",
+  "column_name": "name",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "skins",
+  "column_name": "rarity",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'Standard'::text"
+}, {
+  "table_name": "skins",
+  "column_name": "artwork_path",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "skins",
+  "column_name": "is_featured",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "false"
+}, {
+  "table_name": "skins",
+  "column_name": "install_count",
+  "data_type": "bigint",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "skins",
+  "column_name": "is_published",
+  "data_type": "boolean",
+  "is_nullable": "NO",
+  "column_default": "false"
+}, {
+  "table_name": "skins",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "skins",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "skins",
+  "column_name": "description",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "package_id",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "yuyu_hero_id",
+  "data_type": "integer",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "hero_name",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "hero_role",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "yuyu_skin_id",
+  "data_type": "integer",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "skin_name",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "package_variant",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'default'::text"
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "original_filename",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "original_yuyu_path",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "source_url",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "file_size",
+  "data_type": "bigint",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "destination_project_id",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "destination_bucket",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "destination_object_key",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "upload_status",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'pending'::text"
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "verification_status",
+  "data_type": "text",
+  "is_nullable": "NO",
+  "column_default": "'unverified'::text"
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "checksum_sha256",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "checksum_mode",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "destination_size",
+  "data_type": "bigint",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "etag",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "attempts",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "0"
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "max_attempts",
+  "data_type": "integer",
+  "is_nullable": "NO",
+  "column_default": "3"
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "last_error",
+  "data_type": "text",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "locked_by",
+  "data_type": "uuid",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "locked_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "uploaded_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "verified_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "YES",
+  "column_default": null
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "created_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}, {
+  "table_name": "yuyu_neon_package_registry",
+  "column_name": "updated_at",
+  "data_type": "timestamp with time zone",
+  "is_nullable": "NO",
+  "column_default": "now()"
+}]

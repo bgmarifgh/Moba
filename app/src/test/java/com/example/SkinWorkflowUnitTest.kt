@@ -418,71 +418,69 @@ class SkinWorkflowUnitTest {
     }
 
     @Test
-    fun `edge function response dto parses exact get-skin-download-url contract`() {
+    fun `download endpoint dto parses exact express package download contract`() {
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
         val reqBody = json.encodeToString(
-            com.example.data.remote.SignedDownloadRequestDto.serializer(),
-            com.example.data.remote.SignedDownloadRequestDto(
-                packageId = "11111111-1111-4111-8111-111111111111",
+            com.example.data.remote.PackageDownloadRequestDto.serializer(),
+            com.example.data.remote.PackageDownloadRequestDto(
                 skinId = "22222222-2222-4222-8222-222222222222"
             )
         )
-        assertTrue(reqBody.contains("\"package_id\""))
         assertTrue(reqBody.contains("\"skin_id\""))
 
         val successJson = """
             {
-              "signed_url": "https://example.supabase.co/storage/v1/object/sign/moba-skins/test/package.zip?token=abc",
+              "signed_url": "https://s3.neon.storage.example/moba-packages-1/test/package.zip?X-Amz-Signature=abc",
               "expires_in": 300,
               "package_id": "11111111-1111-4111-8111-111111111111",
               "version": "1.0.0",
               "file_size": 1024,
-              "sha256_checksum": "${"a".repeat(64)}"
+              "sha256_checksum": "${"a".repeat(64)}",
+              "bucket_name": "moba-packages-1",
+              "supports_range": true
             }
         """.trimIndent()
         val parsed = json.decodeFromString<com.example.data.remote.SignedDownloadResponseDto>(successJson)
         assertEquals(
-            "https://example.supabase.co/storage/v1/object/sign/moba-skins/test/package.zip?token=abc",
+            "https://s3.neon.storage.example/moba-packages-1/test/package.zip?X-Amz-Signature=abc",
             parsed.signedUrl
         )
         assertEquals(300, parsed.expiresIn)
+        assertEquals("moba-packages-1", parsed.bucketName)
+        assertEquals(true, parsed.supportsRange)
         assertNull(parsed.error)
 
-        val errJson = """{"error":"This package is not published (status: draft)."}"""
+        val errJson = """{"error":"This package is not published (status: draft).","code":"PACKAGE_NOT_PUBLISHED"}"""
         val parsedErr = json.decodeFromString<com.example.data.remote.SignedDownloadResponseDto>(errJson)
         assertEquals("This package is not published (status: draft).", parsedErr.error)
+        assertEquals("PACKAGE_NOT_PUBLISHED", parsedErr.code)
     }
 
     @Test
-    fun `supabase config normalizes quotes, rejects placeholders, and never exposes key in logs`() {
-        val placeholderDiag = com.example.data.remote.SupabaseConfig.evaluateValues(
-            "https://your-project-ref.supabase.co",
-            "your-supabase-anon-key"
-        )
+    fun `backend config normalizes quotes rejects placeholders and blocks legacy supabase hosts`() {
+        val placeholderDiag = com.example.data.remote.BackendConfig.evaluateValues("https://your-backend-host")
         assertFalse(placeholderDiag.isConfigured)
         assertTrue(placeholderDiag.urlIsPlaceholder)
-        assertTrue(placeholderDiag.anonKeyIsPlaceholder)
 
-        val emptyDiag = com.example.data.remote.SupabaseConfig.evaluateValues(" ", "")
+        val supabaseDiag = com.example.data.remote.BackendConfig.evaluateValues("https://demo-project.supabase.co")
+        assertFalse(supabaseDiag.isConfigured)
+        assertFalse(supabaseDiag.urlValidHttps)
+
+        val httpDiag = com.example.data.remote.BackendConfig.evaluateValues("http://insecure-host.run.app")
+        assertFalse(httpDiag.isConfigured)
+        assertFalse(httpDiag.urlValidHttps)
+
+        val emptyDiag = com.example.data.remote.BackendConfig.evaluateValues(" ")
         assertFalse(emptyDiag.isConfigured)
         assertFalse(emptyDiag.urlPresent)
-        assertFalse(emptyDiag.anonKeyPresent)
 
-        val secretKey = "sb_publishable_fake_unit_test_secret_value_12345"
-        val validDiag = com.example.data.remote.SupabaseConfig.evaluateValues(
-            " \"https://demo-project.supabase.co/\" ",
-            "'$secretKey'"
-        )
+        val validDiag = com.example.data.remote.BackendConfig.evaluateValues(" \"https://bgminject-api.run.app/\" ")
         assertTrue(validDiag.isConfigured)
-        assertTrue(validDiag.urlValid)
-        assertTrue(validDiag.anonKeyValid)
-        assertEquals("https://demo-project.supabase.co", validDiag.url)
-        assertEquals(secretKey, validDiag.anonKey)
+        assertTrue(validDiag.urlValidHttps)
+        assertEquals("https://bgminject-api.run.app", validDiag.baseUrl)
 
         val logSummary = validDiag.safeLogSummary()
-        assertFalse(logSummary.contains(secretKey))
-        assertFalse(logSummary.contains("demo-project"))
+        assertFalse(logSummary.contains("bgminject-api"))
         assertTrue(logSummary.contains("isConfigured=true"))
-        assertTrue(logSummary.contains("length=${secretKey.length}"))
     }
 }

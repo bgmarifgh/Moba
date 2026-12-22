@@ -64,10 +64,13 @@ import com.example.core.model.Hero
 import com.example.core.model.HeroRole
 import com.example.core.model.PromoBanner
 import com.example.core.model.Skin
+import com.example.core.model.SkinPackageStatus
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
 import com.example.ui.CatalogueStatus
 import com.example.ui.CatalogueUiState
+import com.example.ui.components.AppUpdateBannerCard
+import com.example.ui.components.CircularHeroPortrait
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlassCard
 import com.example.ui.components.RoleFilterPill
@@ -99,6 +102,7 @@ fun HomeScreen(
     onSkinInject: (Hero, Skin) -> Unit,
     onGrantStorageAccess: () -> Unit,
     onBrowseAllHeroes: () -> Unit,
+    onOpenUpdateUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -237,6 +241,16 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // App Update Announcement Banner (configured via Express /api/settings)
+        catalogueState.appConfig.updateBanner?.takeIf { it.shouldDisplay }?.let { updateBanner ->
+            item {
+                AppUpdateBannerCard(
+                    banner = updateBanner,
+                    onOpenActionUrl = onOpenUpdateUrl
+                )
             }
         }
 
@@ -666,8 +680,15 @@ private fun SkinSpotlightCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val pkg = skin.activePackage
+                val footerText = when {
+                    skin.isAvailableToInstall && pkg != null -> formatFileSize(pkg.fileSize)
+                    skin.packageStatus == SkinPackageStatus.PENDING_SYNC -> "Pending Sync"
+                    skin.packageStatus == SkinPackageStatus.VERIFICATION_FAILED -> "Check Failed"
+                    pkg != null -> formatFileSize(pkg.fileSize)
+                    else -> "No Package"
+                }
                 Text(
-                    text = pkg?.let { formatFileSize(it.fileSize) } ?: "No Package",
+                    text = footerText,
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSilver
                 )
@@ -689,7 +710,11 @@ private fun SkinSpotlightCard(
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = if (skin.isAvailableToInstall) "INJECT" else "N/A",
+                            text = when {
+                                skin.isAvailableToInstall -> "INJECT"
+                                skin.packageStatus == SkinPackageStatus.PENDING_SYNC -> "SYNC"
+                                else -> "N/A"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = TextPureWhite
                         )
@@ -781,27 +806,11 @@ fun HeroThumbnail(
     size: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    CircularHeroPortrait(
+        imageUrl = url,
+        heroName = name,
+        size = size,
+        borderColor = HairlineBorder,
         modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(GraphiteElevated)
-            .border(1.dp, HairlineBorder, CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        if (!url.isNullOrBlank()) {
-            AsyncImage(
-                model = url,
-                contentDescription = name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text(
-                text = name.take(2).uppercase(),
-                style = MaterialTheme.typography.labelLarge,
-                color = CrimsonAccent
-            )
-        }
-    }
+    )
 }

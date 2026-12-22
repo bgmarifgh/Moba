@@ -1,6 +1,6 @@
 {
   "name": "bgminject",
-  "description": "Native Android cosmetic skin installer and manager for mobile arena game assets backed by Supabase.",
+  "description": "Native Android cosmetic skin installer and manager for mobile arena game assets backed by Express and Neon.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

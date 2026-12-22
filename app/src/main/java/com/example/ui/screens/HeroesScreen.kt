@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,27 +35,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.core.model.Hero
 import com.example.core.model.HeroRole
 import com.example.ui.CatalogueStatus
 import com.example.ui.CatalogueUiState
+import com.example.ui.components.CircularHeroPortrait
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlassCard
 import com.example.ui.components.RoleFilterPill
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.CrimsonAccent
 import com.example.ui.theme.GraphiteCard
-import com.example.ui.theme.GraphiteElevated
 import com.example.ui.theme.HairlineBorderStrong
-import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.TextPureWhite
 import com.example.ui.theme.TextSilver
 
@@ -245,56 +237,32 @@ private fun HeroGridCard(
             .fillMaxWidth()
             .testTag("hero_card_${hero.slug}"),
         onClick = onClick,
-        contentPadding = PaddingValues(0.dp)
+        contentPadding = PaddingValues(12.dp)
     ) {
-        Column {
-            Box(
+        Box(modifier = Modifier.fillMaxWidth()) {
+            StatusBadge(
+                text = "$skinCount ${if (skinCount == 1) "SKIN" else "SKINS"}",
+                containerColor = CrimsonAccent,
+                contentColor = TextPureWhite,
+                modifier = Modifier.align(Alignment.TopEnd)
+            )
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(164.dp)
-                    .background(GraphiteElevated)
+                    .padding(top = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val imageUrl = hero.portraitUrl ?: hero.splashUrl
-                if (!imageUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = imageUrl,
-                        contentDescription = hero.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = hero.name.take(2).uppercase(),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = CrimsonAccent
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.88f))
-                            )
-                        )
-                )
-                StatusBadge(
-                    text = "$skinCount ${if (skinCount == 1) "SKIN" else "SKINS"}",
-                    containerColor = CrimsonAccent,
-                    contentColor = TextPureWhite,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
+                CircularHeroPortrait(
+                    imageUrl = hero.portraitUrl,
+                    heroName = hero.name,
+                    size = 92.dp,
+                    borderWidth = 1.5.dp,
+                    borderColor = HairlineBorderStrong
                 )
                 Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(12.dp)
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = hero.name,

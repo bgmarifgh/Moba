@@ -89,6 +89,22 @@ data class Hero(
     val sortOrder: Int = 0
 )
 
+enum class SkinPackageStatus(val raw: String, val label: String) {
+    DOWNLOADABLE("downloadable", "Downloadable"),
+    PENDING_SYNC("pending_sync", "Pending Sync"),
+    VERIFICATION_FAILED("verification_failed", "Verification Failed"),
+    NO_PACKAGE("no_package", "No Package"),
+    UNAVAILABLE("unavailable", "Unavailable");
+
+    companion object {
+        fun fromRaw(raw: String?, hasPackage: Boolean = false): SkinPackageStatus {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.raw == normalized }
+                ?: if (hasPackage) UNAVAILABLE else NO_PACKAGE
+        }
+    }
+}
+
 data class SkinPackage(
     val id: String,
     val skinId: String,
@@ -100,11 +116,20 @@ data class SkinPackage(
     val publicationStatus: PublicationStatus,
     val gameVersion: String? = null,
     val releaseNotes: String? = null,
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    val bucketName: String? = null,
+    val storageProjectId: String? = null,
+    val verificationStatus: String? = null,
+    val storageVerified: Boolean = true,
+    val downloadAvailable: Boolean = true,
+    val packageStatus: SkinPackageStatus = if (downloadAvailable) SkinPackageStatus.DOWNLOADABLE else SkinPackageStatus.UNAVAILABLE,
+    val lastError: String? = null
 ) {
     val isInstallable: Boolean
         get() = publicationStatus == PublicationStatus.PUBLISHED &&
             compatibilityStatus == CompatibilityStatus.COMPATIBLE &&
+            storageVerified &&
+            downloadAvailable &&
             storagePath.isNotBlank() &&
             sha256Checksum.length == 64
 }
@@ -120,11 +145,39 @@ data class Skin(
     val installCount: Long,
     val isPublished: Boolean,
     val createdAt: String,
-    val activePackage: SkinPackage?
+    val activePackage: SkinPackage?,
+    val hasPackage: Boolean = activePackage != null,
+    val hasInstallablePackage: Boolean = activePackage?.isInstallable == true,
+    val downloadable: Boolean = activePackage?.isInstallable == true,
+    val packageStatus: SkinPackageStatus = when {
+        activePackage?.isInstallable == true -> SkinPackageStatus.DOWNLOADABLE
+        activePackage != null -> activePackage.packageStatus
+        else -> SkinPackageStatus.NO_PACKAGE
+    }
 ) {
     val isAvailableToInstall: Boolean
-        get() = activePackage?.isInstallable == true
+        get() = downloadable && hasInstallablePackage && activePackage?.isInstallable == true
 }
+
+data class CatalogueSyncDiagnostics(
+    val totalRemoteHeroes: Int = 0,
+    val heroPagesFetched: Int = 0,
+    val heroesLoaded: Int = 0,
+    val totalRemoteSkins: Int = 0,
+    val skinPagesFetched: Int = 0,
+    val skinsLoaded: Int = 0,
+    val skinsWithPackages: Int = 0,
+    val skinsWithoutPackages: Int = 0,
+    val skinsDownloadable: Int = 0,
+    val skinsPendingSync: Int = 0,
+    val skinsVerificationFailed: Int = 0,
+    val totalRemotePackages: Int = 0,
+    val packagePagesFetched: Int = 0,
+    val packagesLoaded: Int = 0,
+    val failedPages: Int = 0,
+    val lastError: String? = null,
+    val isComplete: Boolean = false
+)
 
 data class PromoBanner(
     val id: String,
@@ -135,12 +188,138 @@ data class PromoBanner(
     val targetHeroId: String? = null
 )
 
+data class AppUpdateBanner(
+    val enabled: Boolean = false,
+    val showInAndroid: Boolean = false,
+    val imageUrl: String? = null,
+    val title: String = "",
+    val message: String = "",
+    val actionLabel: String = "",
+    val actionUrl: String? = null
+) {
+    val effectiveActionLabel: String
+        get() = actionLabel.trim().ifBlank { "Update Now" }
+
+    val hasValidHttpsActionUrl: Boolean
+        get() {
+            val url = actionUrl?.trim().orEmpty()
+            if (!url.startsWith("https://", ignoreCase = true)) return false
+            val host = runCatching { java.net.URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
+            return host.isNotBlank() &&
+                !host.endsWith(".supabase.co") &&
+                !host.contains("supabase.in")
+        }
+
+    val shouldDisplay: Boolean
+        get() = enabled &&
+            showInAndroid &&
+            (title.isNotBlank() || message.isNotBlank() || !imageUrl.isNullOrBlank())
+}
+
+enum class InjectionAdStep {
+    REQUIRES_AD,
+    WAITING_FOR_RETURN,
+    READY_TO_INJECT
+}
+
+data class InjectionAdGateState(
+    val skinId: String? = null,
+    val packageId: String? = null,
+    val step: InjectionAdStep = InjectionAdStep.REQUIRES_AD
+) {
+    fun buttonLabelFor(targetSkinId: String, targetPackageId: String?): String {
+        return if (skinId == targetSkinId &&
+            packageId == targetPackageId &&
+            step == InjectionAdStep.READY_TO_INJECT
+        ) {
+            "Inject"
+        } else {
+            "Watch Ads and Inject"
+        }
+    }
+
+    fun isWaitingForReturn(targetSkinId: String, targetPackageId: String?): Boolean =
+        skinId == targetSkinId &&
+            packageId == targetPackageId &&
+            step == InjectionAdStep.WAITING_FOR_RETURN
+
+    fun isReadyToInject(targetSkinId: String, targetPackageId: String?): Boolean =
+        skinId == targetSkinId &&
+            packageId == targetPackageId &&
+            step == InjectionAdStep.READY_TO_INJECT
+}
+
+sealed interface InjectionAdTapAction {
+    data class OpenSmartlink(val url: String) : InjectionAdTapAction
+    data object IgnoreDuplicateTap : InjectionAdTapAction
+    data object ProceedToInject : InjectionAdTapAction
+}
+
+object InjectionAdGate {
+    const val ADSTERRA_SMARTLINK_URL = "https://asiafilm.org/4/f26e646632bd1d0a4c8db5cd2023608a"
+
+    fun syncSelectedSkin(
+        current: InjectionAdGateState,
+        skinId: String,
+        packageId: String?
+    ): InjectionAdGateState {
+        return if (current.skinId == skinId && current.packageId == packageId) {
+            current
+        } else {
+            InjectionAdGateState(
+                skinId = skinId,
+                packageId = packageId,
+                step = InjectionAdStep.REQUIRES_AD
+            )
+        }
+    }
+
+    fun onPrimaryTap(
+        current: InjectionAdGateState,
+        skinId: String,
+        packageId: String?
+    ): Pair<InjectionAdGateState, InjectionAdTapAction> {
+        val synced = syncSelectedSkin(current, skinId, packageId)
+        return when (synced.step) {
+            InjectionAdStep.REQUIRES_AD -> {
+                synced.copy(step = InjectionAdStep.WAITING_FOR_RETURN) to
+                    InjectionAdTapAction.OpenSmartlink(ADSTERRA_SMARTLINK_URL)
+            }
+            InjectionAdStep.WAITING_FOR_RETURN -> {
+                synced to InjectionAdTapAction.IgnoreDuplicateTap
+            }
+            InjectionAdStep.READY_TO_INJECT -> {
+                InjectionAdGateState() to InjectionAdTapAction.ProceedToInject
+            }
+        }
+    }
+
+    fun onBrowserReturn(current: InjectionAdGateState): InjectionAdGateState {
+        return if (current.step == InjectionAdStep.WAITING_FOR_RETURN && current.skinId != null) {
+            current.copy(step = InjectionAdStep.READY_TO_INJECT)
+        } else {
+            current
+        }
+    }
+
+    fun onBrowserLaunchFailed(current: InjectionAdGateState): InjectionAdGateState {
+        return if (current.step == InjectionAdStep.WAITING_FOR_RETURN) {
+            current.copy(step = InjectionAdStep.REQUIRES_AD)
+        } else {
+            current
+        }
+    }
+
+    fun reset(): InjectionAdGateState = InjectionAdGateState()
+}
+
 data class AppBackendConfig(
     val isConfigured: Boolean,
     val targetGamePackage: String = TARGET_GAME_PACKAGE,
     val maintenanceEnabled: Boolean = false,
     val maintenanceMessage: String? = null,
-    val banners: List<PromoBanner> = emptyList()
+    val banners: List<PromoBanner> = emptyList(),
+    val updateBanner: AppUpdateBanner? = null
 ) {
     companion object {
         const val TARGET_GAME_PACKAGE = "com.mobiin.gp"

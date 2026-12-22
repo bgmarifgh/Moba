@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
 import com.example.core.model.Hero
+import com.example.core.model.InjectionAdGateState
 import com.example.core.model.Skin
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
@@ -71,6 +72,7 @@ fun InjectionConfirmationDialog(
     selectedGame: GameTarget,
     gameDestinations: Map<GameTarget, GameDestinationStatus>,
     storageState: StorageAccessState,
+    adGateState: InjectionAdGateState = InjectionAdGateState(),
     onSelectGame: (GameTarget) -> Unit,
     onRefreshDestinations: () -> Unit,
     onSetupStorageAccess: () -> Unit,
@@ -79,6 +81,10 @@ fun InjectionConfirmationDialog(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selectedDest = gameDestinations[selectedGame] ?: GameDestinationStatus(target = selectedGame)
+    val pkgId = skin.activePackage?.id
+    val isWaitingForBrowserReturn = adGateState.isWaitingForReturn(skin.id, pkgId)
+    val isReadyToInject = adGateState.isReadyToInject(skin.id, pkgId)
+    val primaryButtonLabel = adGateState.buttonLabelFor(skin.id, pkgId)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -101,19 +107,30 @@ fun InjectionConfirmationDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Confirm Skin Injection",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = TextPureWhite
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularHeroPortrait(
+                        imageUrl = hero.portraitUrl,
+                        heroName = hero.name,
+                        size = 44.dp
                     )
-                    Text(
-                        text = "${skin.name} • ${hero.name}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSilver,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Confirm Skin Injection",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextPureWhite
+                        )
+                        Text(
+                            text = "${skin.name} • ${hero.name}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSilver,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onDismiss,
@@ -242,30 +259,44 @@ fun InjectionConfirmationDialog(
                 }
             }
 
+            if (isReadyToInject) {
+                Text(
+                    text = "Tap Inject below to begin installation.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = EmeraldSuccess
+                )
+            } else if (isWaitingForBrowserReturn) {
+                Text(
+                    text = "Return to bgminject from your browser to unlock the Inject button.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSilver
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.85f)
                         .height(50.dp)
                         .testTag("cancel_confirm_inject_button"),
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, HairlineBorderStrong),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPureWhite)
                 ) {
-                    Text("Cancel")
+                    Text("Cancel", maxLines = 1)
                 }
 
                 CrimsonPrimaryButton(
-                    text = "Confirm & Inject",
+                    text = primaryButtonLabel,
                     icon = Icons.Rounded.Bolt,
-                    enabled = selectedDest.isAccessible && skin.isAvailableToInstall,
+                    enabled = selectedDest.isAccessible && skin.isAvailableToInstall && !isWaitingForBrowserReturn,
                     onClick = onConfirmInject,
                     modifier = Modifier
-                        .weight(1.4f)
+                        .weight(1.75f)
                         .testTag("confirm_inject_button")
                 )
             }

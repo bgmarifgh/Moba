@@ -9,8 +9,8 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.data.local.AppDatabase
 import com.example.data.local.PreferencesRepository
-import com.example.data.remote.SupabaseApiClient
-import com.example.data.remote.SupabaseConfig
+import com.example.data.remote.BackendConfig
+import com.example.data.remote.NeonApiClient
 import com.example.data.repository.CatalogueRepository
 import com.example.data.repository.SkinInstallationRepository
 import com.example.data.shizuku.ShizukuManager
@@ -33,7 +33,7 @@ class AppContainer(application: Application) {
     val shizukuManager = ShizukuManager(application)
     val storageAccessHelper = StorageAccessHelper(application, shizukuManager)
 
-    private val supabaseService = SupabaseApiClient(okHttpClient)
+    private val apiService = NeonApiClient(okHttpClient)
     private val packageDownloader = PackageDownloader(
         okHttpClient = okHttpClient,
         cacheDownloadsDir = File(application.cacheDir, "downloads")
@@ -46,10 +46,10 @@ class AppContainer(application: Application) {
         tempExtractRootDir = File(application.cacheDir, "extract_tmp")
     )
 
-    val catalogueRepository = CatalogueRepository(supabaseService)
+    val catalogueRepository = CatalogueRepository(apiService)
     val installationRepository = SkinInstallationRepository(
         context = application,
-        supabaseService = supabaseService,
+        apiService = apiService,
         storageAccessHelper = storageAccessHelper,
         packageDownloader = packageDownloader,
         backupAndInstallEngine = backupAndInstallEngine,
@@ -69,7 +69,7 @@ class BgmInjectApplication : Application(), ImageLoaderFactory {
         if (isPrivilegedOrSecondaryProcess()) {
             return
         }
-        SupabaseConfig.logDiagnosticsOnce()
+        BackendConfig.logDiagnosticsOnce()
     }
 
     private fun isPrivilegedOrSecondaryProcess(): Boolean {

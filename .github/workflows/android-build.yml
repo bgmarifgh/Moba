@@ -32,27 +32,23 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x ./gradlew
 
-      - name: Prepare .env and validate Supabase Actions secrets
-        id: supabase_env
+      - name: Prepare .env and validate backend API URL secret
+        id: backend_env
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          BACKEND_API_BASE_URL: ${{ secrets.BACKEND_API_BASE_URL }}
         run: |
-          URL_LEN=${#SUPABASE_URL}
-          KEY_LEN=${#SUPABASE_ANON_KEY}
+          URL_LEN=${#BACKEND_API_BASE_URL}
           HAS_URL=false
-          HAS_KEY=false
           if [ "$URL_LEN" -gt 0 ]; then HAS_URL=true; fi
-          if [ "$KEY_LEN" -gt 0 ]; then HAS_KEY=true; fi
-          echo "GitHub Actions Secrets check: SUPABASE_URL(present=${HAS_URL}, length=${URL_LEN}), SUPABASE_ANON_KEY(present=${HAS_KEY}, length=${KEY_LEN})"
-          if [ "$HAS_URL" = "true" ] && [ "$HAS_KEY" = "true" ]; then
-            printf "SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n" "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > .env
-            echo "has_supabase=true" >> "$GITHUB_OUTPUT"
+          echo "GitHub Actions Secrets check: BACKEND_API_BASE_URL(present=${HAS_URL}, length=${URL_LEN})"
+          if [ "$HAS_URL" = "true" ]; then
+            printf "BACKEND_API_BASE_URL=%s\n" "$BACKEND_API_BASE_URL" > .env
+            echo "has_backend=true" >> "$GITHUB_OUTPUT"
             echo "Configured .env from GitHub Actions Secrets."
           else
             cp .env.example .env
-            echo "has_supabase=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::GitHub Secrets SUPABASE_URL or SUPABASE_ANON_KEY is empty; using .env.example placeholders."
+            echo "has_backend=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GitHub Secret BACKEND_API_BASE_URL is empty; using .env.example placeholder."
           fi
 
       - name: Configure AGP standard debug signing when debug.keystore is absent
@@ -85,8 +81,7 @@ jobs:
 
       - name: Validate signing, run unit tests, Android Lint, and build Debug APK
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          BACKEND_API_BASE_URL: ${{ secrets.BACKEND_API_BASE_URL }}
         run: |
           if [ "${{ steps.debug_signing.outputs.use_std_debug }}" = "true" ]; then
             ./gradlew --init-script "${{ runner.temp }}/standard-debug-signing.init.gradle" :app:validateSigningDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace --no-daemon --no-configuration-cache
@@ -94,23 +89,22 @@ jobs:
             ./gradlew :app:validateSigningDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace --no-daemon --no-configuration-cache
           fi
 
-      - name: Verify generated BuildConfig contains Supabase configuration
+      - name: Verify generated BuildConfig contains backend API URL
         run: |
           BC="app/build/generated/source/buildConfig/debug/com/example/BuildConfig.java"
           if [ ! -f "$BC" ]; then
             echo "::error::Generated BuildConfig.java not found at $BC"
             exit 1
           fi
-          grep -q 'String SUPABASE_URL =' "$BC"
-          grep -q 'String SUPABASE_ANON_KEY =' "$BC"
-          if [ "${{ steps.supabase_env.outputs.has_supabase }}" = "true" ]; then
-            if grep -q 'your-project-ref' "$BC" || grep -q 'your-supabase-anon-key' "$BC"; then
-              echo "::error::Generated BuildConfig.java still contains placeholder Supabase values despite GitHub Secrets being set!"
+          grep -q 'String BACKEND_API_BASE_URL =' "$BC"
+          if [ "${{ steps.backend_env.outputs.has_backend }}" = "true" ]; then
+            if grep -q 'your-backend-host' "$BC"; then
+              echo "::error::Generated BuildConfig.java still contains placeholder backend URL despite GitHub Secret being set!"
               exit 1
             fi
-            echo "Verified generated Debug BuildConfig contains non-placeholder Supabase credentials."
+            echo "Verified generated Debug BuildConfig contains non-placeholder BACKEND_API_BASE_URL."
           else
-            echo "Verified BuildConfig fields generated (placeholder mode; secrets not provided)."
+            echo "Verified BuildConfig field generated (placeholder mode; secret not provided)."
           fi
 
       - name: Upload Debug APK
