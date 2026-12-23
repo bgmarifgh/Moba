@@ -1,0 +1,163 @@
+name: Amazon Appstore Release APK
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: amazon-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  amazon-release:
+    name: Test, Build, Sign & Verify Amazon Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew and verification script are executable
+        run: chmod +x ./gradlew ./scripts/verify-amazon-release.sh
+
+      - name: Validate required production signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          MISSING=()
+          [[ -z "${ANDROID_KEYSTORE_BASE64:-}" ]] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [[ -z "${STORE_PASSWORD:-}" ]] && MISSING+=("STORE_PASSWORD")
+          [[ -z "${KEY_PASSWORD:-}" ]] && MISSING+=("KEY_PASSWORD")
+          [[ -z "${KEY_ALIAS:-}" ]] && MISSING+=("KEY_ALIAS")
+
+          if [[ ${#MISSING[@]} -gt 0 ]]; then
+            echo "::error::Missing required GitHub Actions signing secret(s): ${MISSING[*]}. Configure all four secrets before running the Amazon Release workflow. Unsigned or debug-signed APKs are never produced."
+            exit 1
+          fi
+
+          if [[ "${KEY_ALIAS,,}" == "androiddebugkey" ]]; then
+            echo "::error::KEY_ALIAS must not be 'androiddebugkey'. Provide your production release key alias."
+            exit 1
+          fi
+
+          echo "All four required signing secrets are present (values hidden)."
+
+      - name: Decode production keystore to temporary runner storage
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/bgminject-amazon-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+
+          if [[ ! -s "$KEYSTORE_FILE" ]]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+
+          # Confirm keystore opens cleanly and requested alias exists without printing passwords or private keys.
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Failed to open decoded keystore or locate KEY_ALIAS. Verify ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_ALIAS."
+            exit 1
+          fi
+
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+          echo "Production keystore decoded and alias verified in temporary runner storage."
+
+      - name: Prepare .env and validate production backend URL
+        env:
+          BACKEND_API_BASE_URL: ${{ secrets.BACKEND_API_BASE_URL }}
+        run: |
+          if [[ -n "${BACKEND_API_BASE_URL:-}" ]]; then
+            printf 'BACKEND_API_BASE_URL=%s\n' "$BACKEND_API_BASE_URL" > .env
+            URL_SOURCE="GitHub Actions Secret"
+          else
+            cp .env.example .env
+            URL_SOURCE=".env.example"
+          fi
+
+          RESOLVED_URL="$(sed -n 's/^BACKEND_API_BASE_URL=//p' .env | head -n 1 | tr -d '\r"'"'"' ')"
+          if [[ -z "$RESOLVED_URL" || ! "$RESOLVED_URL" =~ ^https:// ]]; then
+            echo "::error::BACKEND_API_BASE_URL must be a valid HTTPS URL (source: ${URL_SOURCE})."
+            exit 1
+          fi
+          if printf '%s' "$RESOLVED_URL" | grep -qiE 'your-backend-host|your-project-ref|example\.com|localhost|127\.0\.0\.1|10\.0\.2\.2|\.supabase\.co|supabase\.in'; then
+            echo "::error::BACKEND_API_BASE_URL cannot point to a placeholder, local dev, or legacy Supabase host."
+            exit 1
+          fi
+          echo "Using HTTPS BACKEND_API_BASE_URL from ${URL_SOURCE}."
+
+      - name: Run unit tests, release Lint, and assemble signed Release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:lintVitalRelease :app:assembleRelease --stacktrace --no-daemon --no-configuration-cache
+
+      - name: Copy signed release APK to standard artifact filename
+        run: |
+          mkdir -p dist
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -s "$SRC_APK" ]]; then
+            echo "::error::Expected signed release APK not found at ${SRC_APK}."
+            exit 1
+          fi
+          cp "$SRC_APK" "dist/bgminject-amazon-release.apk"
+
+      - name: Verify signed Amazon Release APK and generate report
+        run: |
+          ./scripts/verify-amazon-release.sh \
+            "dist/bgminject-amazon-release.apk" \
+            --report "dist/amazon-verification-report.md" \
+            --expected-package "com.bgm.inject" \
+            --buildconfig "app/build/generated/source/buildConfig/release/com/example/BuildConfig.java" \
+            --commit-sha "${GITHUB_SHA}"
+
+      - name: Publish verification report to workflow summary
+        if: always()
+        run: |
+          if [[ -f "dist/amazon-verification-report.md" ]]; then
+            cat "dist/amazon-verification-report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload verified Amazon Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bgminject-amazon-release
+          path: dist/bgminject-amazon-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload verification report and test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bgminject-amazon-verification-reports-${{ github.run_number }}
+          path: |
+            dist/amazon-verification-report.md
+            app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Clean up temporary keystore and .env
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/bgminject-amazon-release.jks" .env

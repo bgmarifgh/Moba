@@ -31,9 +31,20 @@ local.properties
 *.aab
 *.dex
 *.jks
+*.ks
 *.keystore
 *.p12
+*.pfx
+*.pk8
+*.bks
 *.pem
+*.key
+*.jks.base64
+*.keystore.base64
+signing.properties
+keystore.properties
+key.properties
+amazon-verification-report.*
 debug.keystore
 !debug.keystore.base64
 

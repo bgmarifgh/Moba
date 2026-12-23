@@ -121,6 +121,8 @@ Two workflows are included under `.github/workflows/`:
 2. **`android-release.yml`** (`v*` tag push or manual `workflow_dispatch`):
    - Builds signed Release APK (`bgminject-release-signed.apk`) when signing secrets are set, or explicitly builds and labels an unsigned Release APK (`bgminject-release-unsigned.apk`) when signing secrets are omitted and `allow_unsigned` is enabled.
    - Automatically creates a GitHub Release with the APK attached when a `v*` tag is pushed.
+3. **`amazon-release.yml`** (manual `workflow_dispatch`):
+   - Dedicated signed release pipeline for Amazon Appstore requiring `ANDROID_KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`, and `KEY_ALIAS`, running automated APK verification, and uploading `bgminject-amazon-release.apk`. See the [Amazon Appstore Release Guide](docs/AMAZON_APPSTORE_RELEASE.md) for setup, signing instructions, compatibility notes, and checklists.
 
 ### Required GitHub Repository Secrets
 

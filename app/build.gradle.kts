@@ -107,11 +107,16 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      val keystorePath = providers.environmentVariable("KEYSTORE_PATH").orNull?.trim().orEmpty()
+      val storePass = providers.environmentVariable("STORE_PASSWORD").orNull
+      val alias = providers.environmentVariable("KEY_ALIAS").orNull?.trim()
+      val keyPass = providers.environmentVariable("KEY_PASSWORD").orNull
+      if (keystorePath.isNotEmpty()) {
+        storeFile = rootProject.file(keystorePath)
+      }
+      storePassword = storePass
+      keyAlias = alias
+      keyPassword = keyPass
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -149,6 +154,71 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+// Fail release builds immediately if production signing credentials are missing, empty, or point to debug signing.
+// Debug builds (assembleDebug, testDebugUnitTest, lintDebug) stay completely independent.
+val verifyReleaseSigningConfig = tasks.register("verifyReleaseSigningConfig") {
+  group = "verification"
+  description = "Validates that production release signing credentials are configured and non-debug."
+
+  val keystorePathProvider = providers.environmentVariable("KEYSTORE_PATH")
+  val storePasswordProvider = providers.environmentVariable("STORE_PASSWORD")
+  val keyAliasProvider = providers.environmentVariable("KEY_ALIAS")
+  val keyPasswordProvider = providers.environmentVariable("KEY_PASSWORD")
+  val debugKeystoreFile = rootProject.file("debug.keystore")
+
+  doLast {
+    val keystorePath = keystorePathProvider.orNull?.trim().orEmpty()
+    val storePass = storePasswordProvider.orNull.orEmpty()
+    val alias = keyAliasProvider.orNull?.trim().orEmpty()
+    val keyPass = keyPasswordProvider.orNull.orEmpty()
+
+    val missing = mutableListOf<String>()
+    if (keystorePath.isEmpty()) missing.add("KEYSTORE_PATH")
+    if (storePass.isEmpty()) missing.add("STORE_PASSWORD")
+    if (alias.isEmpty()) missing.add("KEY_ALIAS")
+    if (keyPass.isEmpty()) missing.add("KEY_PASSWORD")
+
+    if (missing.isNotEmpty()) {
+      throw GradleException(
+        "Release signing credentials are missing: ${missing.joinToString(", ")}. " +
+          "Set KEYSTORE_PATH, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD " +
+          "(or run .github/workflows/amazon-release.yml with repository secrets). " +
+          "Release builds never fall back to debug signing or unsigned APKs."
+      )
+    }
+
+    val ksFile = rootProject.file(keystorePath)
+    if (!ksFile.exists() || !ksFile.isFile || ksFile.length() == 0L) {
+      throw GradleException(
+        "Release keystore file not found or empty at KEYSTORE_PATH ('$keystorePath')."
+      )
+    }
+
+    if (debugKeystoreFile.exists() && ksFile.canonicalFile == debugKeystoreFile.canonicalFile) {
+      throw GradleException(
+        "Release builds cannot use debug.keystore. Provide your production release keystore."
+      )
+    }
+
+    if (alias.equals("androiddebugkey", ignoreCase = true)) {
+      throw GradleException(
+        "Release builds cannot use the debug key alias 'androiddebugkey'."
+      )
+    }
+  }
+}
+
+tasks.configureEach {
+  if (
+    name == "validateSigningRelease" ||
+      name == "packageRelease" ||
+      name == "bundleRelease" ||
+      name == "assembleRelease"
+  ) {
+    dependsOn(verifyReleaseSigningConfig)
   }
 }
 
