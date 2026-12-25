@@ -79,6 +79,7 @@ fun HeroDetailScreen(
     onInjectSkin: (Hero, Skin) -> Unit,
     onRestoreSkin: (InstalledSkinEntity) -> Unit,
     onGrantStorageAccess: () -> Unit,
+    bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (hero == null) {
@@ -299,6 +300,14 @@ fun HeroDetailScreen(
                     onRestore = { installedEntity?.let(onRestoreSkin) },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+            }
+        }
+
+        if (bannerSlot != null) {
+            item(key = "admob_banner_hero_details") {
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    bannerSlot()
+                }
             }
         }
     }

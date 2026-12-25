@@ -103,6 +103,7 @@ fun HomeScreen(
     onGrantStorageAccess: () -> Unit,
     onBrowseAllHeroes: () -> Unit,
     onOpenUpdateUrl: (String) -> Unit = {},
+    bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -522,6 +523,11 @@ fun HomeScreen(
                             isInstalled = skin.id in installedSkinIds,
                             onClick = { onHeroSelected(skin.heroId) }
                         )
+                    }
+                }
+                if (bannerSlot != null) {
+                    item(key = "admob_banner_home") {
+                        bannerSlot()
                     }
                 }
             }

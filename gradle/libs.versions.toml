@@ -44,6 +44,7 @@ kotlinxSerializationJson = "1.8.1"
 shizuku = "13.1.5"
 libadbAndroid = "3.1.1"
 conscryptAndroid = "2.5.3"
+playServicesAds = "25.6.0"
 
 
 [libraries]
@@ -103,6 +104,7 @@ shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuk
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
 libadb-android = { group = "com.github.MuntashirAkon", name = "libadb-android", version.ref = "libadbAndroid" }
 conscrypt-android = { group = "org.conscrypt", name = "conscrypt-android", version.ref = "conscryptAndroid" }
+play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
 
 
 [plugins]

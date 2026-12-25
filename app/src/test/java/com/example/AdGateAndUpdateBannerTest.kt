@@ -16,11 +16,8 @@ import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
 import com.example.core.model.Hero
 import com.example.core.model.HeroRole
-import com.example.core.model.InjectionAdGate
-import com.example.core.model.InjectionAdGateState
-import com.example.core.model.InjectionAdStep
-import com.example.core.model.InjectionAdTapAction
 import com.example.core.model.PublicationStatus
+import com.example.core.model.RewardedAdUiState
 import com.example.core.model.Skin
 import com.example.core.model.SkinPackage
 import com.example.core.model.StorageAccessState
@@ -112,71 +109,6 @@ class AdGateAndUpdateBannerTest {
             createdAt = "2026-01-01T00:00:00Z",
             activePackage = pkg
         )
-    }
-
-    @Test
-    fun `ad gate enforces two step smartlink flow and prevents duplicate browser launches`() {
-        val initial = InjectionAdGateState()
-        assertEquals(
-            "Watch Ads and Inject",
-            initial.buttonLabelFor("skin-1", "pkg-1")
-        )
-
-        val (waiting, firstAction) = InjectionAdGate.onPrimaryTap(initial, "skin-1", "pkg-1")
-        assertEquals(
-            InjectionAdTapAction.OpenSmartlink(InjectionAdGate.ADSTERRA_SMARTLINK_URL),
-            firstAction
-        )
-        assertEquals(InjectionAdStep.WAITING_FOR_RETURN, waiting.step)
-        assertTrue(waiting.isWaitingForReturn("skin-1", "pkg-1"))
-        assertEquals("Watch Ads and Inject", waiting.buttonLabelFor("skin-1", "pkg-1"))
-
-        val (stillWaiting, duplicateAction) = InjectionAdGate.onPrimaryTap(waiting, "skin-1", "pkg-1")
-        assertEquals(InjectionAdTapAction.IgnoreDuplicateTap, duplicateAction)
-        assertEquals(InjectionAdStep.WAITING_FOR_RETURN, stillWaiting.step)
-
-        val ready = InjectionAdGate.onBrowserReturn(stillWaiting)
-        assertEquals(InjectionAdStep.READY_TO_INJECT, ready.step)
-        assertTrue(ready.isReadyToInject("skin-1", "pkg-1"))
-        assertEquals("Inject", ready.buttonLabelFor("skin-1", "pkg-1"))
-
-        val (resetAfterSecondTap, secondAction) = InjectionAdGate.onPrimaryTap(ready, "skin-1", "pkg-1")
-        assertEquals(InjectionAdTapAction.ProceedToInject, secondAction)
-        assertEquals(InjectionAdStep.REQUIRES_AD, resetAfterSecondTap.step)
-        assertNull(resetAfterSecondTap.skinId)
-        assertEquals("Watch Ads and Inject", resetAfterSecondTap.buttonLabelFor("skin-1", "pkg-1"))
-    }
-
-    @Test
-    fun `ad gate resets on skin or package switch, browser launch failure, and explicit reset`() {
-        val (_, _) = InjectionAdGate.onPrimaryTap(InjectionAdGateState(), "skin-1", "pkg-1")
-        val readyForSkin1 = InjectionAdGate.onBrowserReturn(
-            InjectionAdGateState(skinId = "skin-1", packageId = "pkg-1", step = InjectionAdStep.WAITING_FOR_RETURN)
-        )
-        assertEquals("Inject", readyForSkin1.buttonLabelFor("skin-1", "pkg-1"))
-        assertEquals("Watch Ads and Inject", readyForSkin1.buttonLabelFor("skin-2", "pkg-2"))
-
-        val (switchedState, switchedAction) = InjectionAdGate.onPrimaryTap(readyForSkin1, "skin-2", "pkg-2")
-        assertTrue(switchedAction is InjectionAdTapAction.OpenSmartlink)
-        assertEquals("skin-2", switchedState.skinId)
-        assertEquals("pkg-2", switchedState.packageId)
-        assertEquals(InjectionAdStep.WAITING_FOR_RETURN, switchedState.step)
-
-        val (pkgSwitchedState, pkgSwitchedAction) = InjectionAdGate.onPrimaryTap(readyForSkin1, "skin-1", "pkg-99")
-        assertTrue(pkgSwitchedAction is InjectionAdTapAction.OpenSmartlink)
-        assertEquals("pkg-99", pkgSwitchedState.packageId)
-
-        val reverted = InjectionAdGate.onBrowserLaunchFailed(switchedState)
-        assertEquals(InjectionAdStep.REQUIRES_AD, reverted.step)
-        assertEquals("Watch Ads and Inject", reverted.buttonLabelFor("skin-2", "pkg-2"))
-
-        val cleared = InjectionAdGate.reset()
-        assertEquals(InjectionAdStep.REQUIRES_AD, cleared.step)
-        assertNull(cleared.skinId)
-        assertNull(cleared.packageId)
-
-        // ON_RESUME without prior smartlink tap stays REQUIRES_AD
-        assertEquals(InjectionAdStep.REQUIRES_AD, InjectionAdGate.onBrowserReturn(cleared).step)
     }
 
     @Test
@@ -360,7 +292,7 @@ class AdGateAndUpdateBannerTest {
     }
 
     @Test
-    fun `injection confirmation dialog switches primary button from Watch Ads and Inject to Inject`() {
+    fun `injection confirmation dialog allows immediate Inject without watching an ad`() {
         val hero = sampleHero(portraitUrl = null)
         val skin = sampleSkin()
         val dests = mapOf(
@@ -380,7 +312,8 @@ class AdGateAndUpdateBannerTest {
             activeMode = StorageMode.SHIZUKU
         )
 
-        val adState = androidx.compose.runtime.mutableStateOf(InjectionAdGateState())
+        var injectClicks = 0
+        var optionalAdClicks = 0
         composeTestRule.setContent {
             BgmInjectTheme {
                 InjectionConfirmationDialog(
@@ -389,40 +322,34 @@ class AdGateAndUpdateBannerTest {
                     selectedGame = GameTarget.MOBA,
                     gameDestinations = dests,
                     storageState = storageState,
-                    adGateState = adState.value,
+                    rewardedAdUiState = RewardedAdUiState(
+                        isRewardedEnabled = true,
+                        configuredDurationMinutes = 60
+                    ),
                     onSelectGame = {},
                     onRefreshDestinations = {},
                     onSetupStorageAccess = {},
-                    onConfirmInject = {
-                        adState.value = InjectionAdGate.onPrimaryTap(adState.value, skin.id, skin.activePackage?.id).first
-                    },
+                    onWatchOptionalAd = { optionalAdClicks++ },
+                    onConfirmInject = { injectClicks++ },
                     onDismiss = {}
                 )
             }
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("watch_optional_rewarded_ad_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsEnabled()
+
         composeTestRule.onNodeWithTag("confirm_inject_button")
             .performScrollTo()
             .assertIsDisplayed()
             .assertIsEnabled()
-            .assertTextContains("Watch Ads and Inject")
+            .assertTextContains("Inject")
             .performClick()
 
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("confirm_inject_button")
-            .performScrollTo()
-            .assertIsNotEnabled()
-            .assertTextContains("Watch Ads and Inject")
-
-        composeTestRule.runOnUiThread {
-            adState.value = InjectionAdGate.onBrowserReturn(adState.value)
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("confirm_inject_button")
-            .performScrollTo()
-            .assertIsEnabled()
-            .assertTextContains("Inject")
+        assertEquals(1, injectClicks)
+        assertEquals(0, optionalAdClicks)
     }
 }

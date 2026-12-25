@@ -1,21 +1,25 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.BgmInjectApplication
+import com.example.core.model.AdMobConfig
+import com.example.core.model.AdMobConstants
+import com.example.core.model.AdMobPlacement
+import com.example.core.model.AdMobRewardEngine
+import com.example.core.model.AdMobRewardState
 import com.example.core.model.AppBackendConfig
 import com.example.core.model.CatalogueSyncDiagnostics
 import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
 import com.example.core.model.Hero
-import com.example.core.model.InjectionAdGate
-import com.example.core.model.InjectionAdGateState
-import com.example.core.model.InjectionAdTapAction
-import com.example.core.model.InstallPhase
 import com.example.core.model.InstallProgressState
+import com.example.core.model.RewardedAdLoadStatus
+import com.example.core.model.RewardedAdUiState
 import com.example.core.model.SafBackendStatus
 import com.example.core.model.ShizukuStatus
 import com.example.core.model.Skin
@@ -28,6 +32,8 @@ import com.example.data.local.InstalledSkinEntity
 import com.example.data.remote.BackendNotConfiguredException
 import com.example.data.remote.buildSyncDiagnostics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -75,6 +81,8 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     private val preferencesRepository = container.preferencesRepository
     private val storageAccessHelper = container.storageAccessHelper
     private val shizukuManager = container.shizukuManager
+    private val adMobManager = container.adMobManager
+    private var adFreeExpiryTickerJob: Job? = null
 
     private val _catalogueState = MutableStateFlow(CatalogueUiState())
     val catalogueState: StateFlow<CatalogueUiState> = _catalogueState.asStateFlow()
@@ -107,8 +115,32 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     private val _pendingConfirmation = MutableStateFlow<Pair<Hero, Skin>?>(null)
     val pendingConfirmation: StateFlow<Pair<Hero, Skin>?> = _pendingConfirmation.asStateFlow()
 
-    private val _adGateState = MutableStateFlow(InjectionAdGateState())
-    val adGateState: StateFlow<InjectionAdGateState> = _adGateState.asStateFlow()
+    private val _adMobConfig = MutableStateFlow(AdMobConfig.disabledFallback("Loading ad configuration."))
+    val adMobConfig: StateFlow<AdMobConfig> = _adMobConfig.asStateFlow()
+
+    private val _rewardState = MutableStateFlow(AdMobRewardState())
+    val rewardState: StateFlow<AdMobRewardState> = _rewardState.asStateFlow()
+
+    private val _nowMillis = MutableStateFlow(System.currentTimeMillis())
+    val nowMillis: StateFlow<Long> = _nowMillis.asStateFlow()
+
+    val rewardedAdUiState: StateFlow<RewardedAdUiState> = combine(
+        _adMobConfig,
+        _rewardState,
+        adMobManager.loadStatus,
+        adMobManager.statusMessage,
+        _nowMillis
+    ) { config, reward, loadStatus, statusMsg, now ->
+        RewardedAdUiState(
+            loadStatus = loadStatus,
+            rewardState = reward,
+            configuredDurationMinutes = config.rewarded.rewardDurationMinutes
+                .takeIf { it > 0 } ?: AdMobConstants.DEFAULT_REWARD_DURATION_MINUTES,
+            isRewardedEnabled = config.isConfigValid && config.enabled && config.rewarded.hasUsableAdUnit,
+            statusMessage = statusMsg,
+            nowMillis = now
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RewardedAdUiState())
 
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
@@ -159,14 +191,10 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     init {
-        refreshCatalogue()
         viewModelScope.launch {
-            installRepository.installState.collect { state ->
-                if (state.phase in setOf(InstallPhase.COMPLETED, InstallPhase.FAILED, InstallPhase.CANCELLED)) {
-                    _adGateState.value = InjectionAdGate.reset()
-                }
-            }
+            hydrateAdMobFromStorage()
         }
+        refreshCatalogue()
         viewModelScope.launch {
             shizukuManager.refreshStatusAndAutoBindIfReady()
             refreshStorageAndMetrics()
@@ -235,7 +263,12 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             try {
-                val config = catalogueRepository.loadAppConfig()
+                // Fetch /api/settings safely so HTTP 503 or malformed config never blocks startup or catalogue loading.
+                val config = runCatching { catalogueRepository.loadAppConfig() }
+                    .onSuccess { applyRemoteAdMobConfig(it) }
+                    .getOrElse {
+                        _catalogueState.value.appConfig.copy(isConfigured = true)
+                    }
                 val heroesResult = catalogueRepository.loadAllHeroes()
                 val skinsResult = catalogueRepository.loadAllSkins()
                 val packagesResult = runCatching { catalogueRepository.loadAllPackages() }.getOrNull()
@@ -325,7 +358,8 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onAppResumed() {
-        _adGateState.value = InjectionAdGate.onBrowserReturn(_adGateState.value)
+        refreshRewardClockAndExpiry()
+        preloadRewardedIfEligible()
         refreshBackendsOnResume()
     }
 
@@ -429,43 +463,185 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun requestInjectionConfirmation(hero: Hero, skin: Skin) {
-        val pkgId = skin.activePackage?.id
-        _adGateState.value = InjectionAdGate.syncSelectedSkin(_adGateState.value, skin.id, pkgId)
+        refreshRewardClockAndExpiry()
         _pendingConfirmation.value = hero to skin
+        preloadRewardedIfEligible()
         refreshGameDestinations()
     }
 
     fun dismissInjectionConfirmation() {
         _pendingConfirmation.value = null
-        _adGateState.value = InjectionAdGate.reset()
-    }
-
-    fun handleInjectionPrimaryTap(): InjectionAdTapAction {
-        val pending = _pendingConfirmation.value ?: return InjectionAdTapAction.IgnoreDuplicateTap
-        val skin = pending.second
-        val (nextState, action) = InjectionAdGate.onPrimaryTap(
-            current = _adGateState.value,
-            skinId = skin.id,
-            packageId = skin.activePackage?.id
-        )
-        _adGateState.value = nextState
-        if (action is InjectionAdTapAction.ProceedToInject) {
-            confirmAndStartInjection()
-        }
-        return action
-    }
-
-    fun onExternalAdLaunchFailed() {
-        _adGateState.value = InjectionAdGate.onBrowserLaunchFailed(_adGateState.value)
-        _actionMessage.value = "Unable to open browser. Please check your default browser app and try again."
     }
 
     fun confirmAndStartInjection() {
         val pending = _pendingConfirmation.value ?: return
         _pendingConfirmation.value = null
-        _adGateState.value = InjectionAdGate.reset()
+        consumePendingRewardOnFirstInjection()
         _showInstallSheet.value = true
         installRepository.startInjection(pending.first, pending.second, selectedGameTarget.value)
+    }
+
+    fun watchOptionalRewardedAd(activity: Activity) {
+        val now = System.currentTimeMillis()
+        _nowMillis.value = now
+        val config = _adMobConfig.value
+        val currentReward = AdMobRewardEngine.pruneExpired(_rewardState.value, now)
+        if (currentReward != _rewardState.value) {
+            _rewardState.value = currentReward
+            viewModelScope.launch { preferencesRepository.saveAdMobRewardState(currentReward) }
+        }
+
+        if (!config.isConfigValid || !config.enabled || !config.rewarded.hasUsableAdUnit) {
+            _actionMessage.value = "Optional rewarded ads are currently unavailable. You can still inject anytime."
+            return
+        }
+        if (currentReward.hasPendingReward) {
+            _actionMessage.value = "Your ${AdMobRewardEngine.formatDurationLabel(currentReward.pendingRewardDurationMinutes)} ad-free reward is ready and will start on your next injection."
+            return
+        }
+        if (currentReward.isAdFreeActive(now)) {
+            _actionMessage.value = "Ad-free mode is already active (${currentReward.remainingMinutes(now)}m left)."
+            return
+        }
+
+        val durationMinutes = config.rewarded.rewardDurationMinutes
+            .takeIf { it > 0 } ?: AdMobConstants.DEFAULT_REWARD_DURATION_MINUTES
+
+        adMobManager.loadAndShowRewardedAd(
+            activity = activity,
+            adUnitId = config.rewarded.adUnitId,
+            onRewardEarned = { grantToken ->
+                onRewardedAdEarned(durationMinutes, grantToken)
+            },
+            onUnavailable = { message ->
+                _actionMessage.value = message
+            },
+            onDismissed = { earned ->
+                if (!earned) {
+                    _actionMessage.value = "Ad closed before completion. You can still inject anytime."
+                }
+                preloadRewardedIfEligible()
+            }
+        )
+    }
+
+    fun shouldShowBanner(placement: AdMobPlacement): Boolean =
+        _adMobConfig.value.shouldShowBanner(placement, _rewardState.value, _nowMillis.value)
+
+    private suspend fun hydrateAdMobFromStorage() {
+        val cachedConfig = preferencesRepository.loadCachedAdMobConfig()
+        if (cachedConfig != null) {
+            _adMobConfig.value = cachedConfig
+            if (cachedConfig.enabled && (cachedConfig.banner.hasUsableAdUnit || cachedConfig.rewarded.hasUsableAdUnit)) {
+                adMobManager.initializeIfNeeded()
+            }
+        }
+        val storedReward = preferencesRepository.loadAdMobRewardState()
+        val now = System.currentTimeMillis()
+        _nowMillis.value = now
+        val pruned = AdMobRewardEngine.pruneExpired(storedReward, now)
+        _rewardState.value = pruned
+        if (pruned != storedReward) {
+            preferencesRepository.saveAdMobRewardState(pruned)
+        }
+        scheduleAdFreeExpiryTicker()
+        preloadRewardedIfEligible()
+    }
+
+    private fun applyRemoteAdMobConfig(appConfig: AppBackendConfig) {
+        val remoteConfig = appConfig.adMobConfig ?: return
+        if (!remoteConfig.isConfigValid) {
+            // Preserve previously cached valid config if remote payload is missing/unsupported.
+            if (!_adMobConfig.value.isConfigValid) {
+                _adMobConfig.value = remoteConfig
+            }
+            return
+        }
+        _adMobConfig.value = remoteConfig
+        appConfig.rawAdMobConfigJson?.let { rawJson ->
+            viewModelScope.launch {
+                preferencesRepository.saveCachedAdMobConfigJson(rawJson)
+            }
+        }
+        if (remoteConfig.enabled && (remoteConfig.banner.hasUsableAdUnit || remoteConfig.rewarded.hasUsableAdUnit)) {
+            adMobManager.initializeIfNeeded()
+        }
+        preloadRewardedIfEligible()
+    }
+
+    private fun preloadRewardedIfEligible() {
+        val config = _adMobConfig.value
+        val now = System.currentTimeMillis()
+        val eligible = config.canOfferRewardedAd(_rewardState.value, now)
+        adMobManager.preloadRewardedAd(
+            adUnitId = config.rewarded.adUnitId,
+            enabled = eligible
+        )
+    }
+
+    private fun onRewardedAdEarned(durationMinutes: Int, grantToken: String) {
+        val (updated, granted) = AdMobRewardEngine.grantPendingReward(
+            current = _rewardState.value,
+            durationMinutes = durationMinutes,
+            grantToken = grantToken
+        )
+        if (!granted) return
+        _rewardState.value = updated
+        viewModelScope.launch {
+            preferencesRepository.saveAdMobRewardState(updated)
+        }
+        val label = AdMobRewardEngine.formatDurationLabel(updated.pendingRewardDurationMinutes)
+        _actionMessage.value = "Ad-free reward earned! Your $label timer starts on your first injection."
+    }
+
+    private fun consumePendingRewardOnFirstInjection() {
+        val now = System.currentTimeMillis()
+        _nowMillis.value = now
+        val result = AdMobRewardEngine.consumePendingRewardOnFirstInjection(_rewardState.value, now)
+        if (result.state != _rewardState.value) {
+            _rewardState.value = result.state
+            viewModelScope.launch {
+                preferencesRepository.saveAdMobRewardState(result.state)
+            }
+        }
+        if (result.timerStarted) {
+            val label = AdMobRewardEngine.formatDurationLabel(result.activatedDurationMinutes)
+            _actionMessage.value = "$label ad-free mode started."
+            scheduleAdFreeExpiryTicker()
+        }
+    }
+
+    private fun refreshRewardClockAndExpiry() {
+        val now = System.currentTimeMillis()
+        _nowMillis.value = now
+        val pruned = AdMobRewardEngine.pruneExpired(_rewardState.value, now)
+        if (pruned != _rewardState.value) {
+            _rewardState.value = pruned
+            viewModelScope.launch {
+                preferencesRepository.saveAdMobRewardState(pruned)
+            }
+            preloadRewardedIfEligible()
+        }
+        scheduleAdFreeExpiryTicker()
+    }
+
+    private fun scheduleAdFreeExpiryTicker() {
+        adFreeExpiryTickerJob?.cancel()
+        val expiresAt = _rewardState.value.adFreeExpiresAtMillis
+        val now = System.currentTimeMillis()
+        if (expiresAt <= now) return
+        adFreeExpiryTickerJob = viewModelScope.launch {
+            while (true) {
+                val currentNow = System.currentTimeMillis()
+                val remaining = _rewardState.value.remainingMillis(currentNow)
+                if (remaining <= 0L) {
+                    refreshRewardClockAndExpiry()
+                    break
+                }
+                delay(minOf(remaining, 30_000L))
+                _nowMillis.value = System.currentTimeMillis()
+            }
+        }
     }
 
     fun showMessage(message: String) {
@@ -480,13 +656,11 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
         _showInstallSheet.value = false
         if (!installState.value.isRunning) {
             installRepository.resetInstallState()
-            _adGateState.value = InjectionAdGate.reset()
         }
         refreshStorageAndMetrics()
     }
 
     fun cancelActiveInstall() {
-        _adGateState.value = InjectionAdGate.reset()
         installRepository.cancelActiveInstall()
     }
 

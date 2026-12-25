@@ -40,6 +40,7 @@ import java.util.Date
 @Composable
 fun HistoryScreen(
     historyItems: List<InstallationHistoryEntity>,
+    bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -145,6 +146,12 @@ fun HistoryScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (bannerSlot != null) {
+            item(key = "admob_banner_history") {
+                bannerSlot()
             }
         }
     }

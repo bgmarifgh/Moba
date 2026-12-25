@@ -65,6 +65,7 @@ fun MySkinsScreen(
     onRestoreSkin: (InstalledSkinEntity) -> Unit,
     onOpenHero: (String) -> Unit,
     onBrowseHeroes: () -> Unit,
+    bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var pendingRestore by remember { mutableStateOf<InstalledSkinEntity?>(null) }
@@ -267,6 +268,12 @@ fun MySkinsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (bannerSlot != null) {
+            item(key = "admob_banner_my_skins") {
+                bannerSlot()
             }
         }
     }

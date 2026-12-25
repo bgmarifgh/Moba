@@ -1,5 +1,7 @@
 package com.example.data.remote
 
+import com.example.core.model.AdMobConfigResolver
+import com.example.core.model.AdMobConfigSource
 import com.example.core.model.AppBackendConfig
 import com.example.core.model.AppUpdateBanner
 import com.example.core.model.CatalogueSyncDiagnostics
@@ -157,13 +159,26 @@ class NeonApiClient(
             )
         }
 
+        val rawAdMobDto = dto.resolveAdMobConfig()
+        val resolvedAdMob = AdMobConfigResolver.resolve(
+            dto = rawAdMobDto,
+            source = AdMobConfigSource.REMOTE
+        )
+        val rawAdMobJson = if (resolvedAdMob.isConfigValid && rawAdMobDto != null) {
+            runCatching { json.encodeToString(AdMobConfigDto.serializer(), rawAdMobDto) }.getOrNull()
+        } else {
+            null
+        }
+
         AppBackendConfig(
             isConfigured = true,
             targetGamePackage = targetPackage,
             maintenanceEnabled = maintenance?.enabled == true,
             maintenanceMessage = maintenance?.message,
             banners = banners,
-            updateBanner = updateBanner
+            updateBanner = updateBanner,
+            adMobConfig = resolvedAdMob,
+            rawAdMobConfigJson = rawAdMobJson
         )
     }
 

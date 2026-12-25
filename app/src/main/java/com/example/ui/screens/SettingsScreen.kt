@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
+import com.example.core.model.RewardedAdUiState
 import com.example.core.model.SafBackendStatus
 import com.example.core.model.ShizukuStatus
 import com.example.core.model.StorageAccessState
@@ -55,6 +56,7 @@ import com.example.core.model.StorageMode
 import com.example.core.model.ThemePreference
 import com.example.ui.components.GameDestinationOptionCard
 import com.example.ui.components.GlassCard
+import com.example.ui.components.OptionalRewardedAdCard
 import com.example.ui.components.RoleFilterPill
 import com.example.ui.components.SafSettingsCard
 import com.example.ui.components.ShizukuSettingsCard
@@ -99,6 +101,9 @@ fun SettingsScreen(
     onRestoreAllBackups: () -> Unit,
     onClearDownloadCache: () -> Unit,
     onThemeSelected: (ThemePreference) -> Unit,
+    rewardedAdUiState: RewardedAdUiState? = null,
+    onWatchOptionalAd: () -> Unit = {},
+    bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var confirmRestoreAll by remember { mutableStateOf(false) }
@@ -505,6 +510,20 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+        }
+        if (rewardedAdUiState != null) {
+            item(key = "optional_rewarded_ad_settings") {
+                OptionalRewardedAdCard(
+                    uiState = rewardedAdUiState,
+                    onWatchOptionalAd = onWatchOptionalAd
+                )
+            }
+        }
+
+        if (bannerSlot != null) {
+            item(key = "admob_banner_settings") {
+                bannerSlot()
             }
         }
     }

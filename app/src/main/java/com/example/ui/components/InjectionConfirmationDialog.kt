@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
 import com.example.core.model.Hero
-import com.example.core.model.InjectionAdGateState
+import com.example.core.model.RewardedAdUiState
 import com.example.core.model.Skin
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
@@ -72,19 +72,17 @@ fun InjectionConfirmationDialog(
     selectedGame: GameTarget,
     gameDestinations: Map<GameTarget, GameDestinationStatus>,
     storageState: StorageAccessState,
-    adGateState: InjectionAdGateState = InjectionAdGateState(),
+    rewardedAdUiState: RewardedAdUiState? = null,
+    bannerSlot: (@Composable () -> Unit)? = null,
     onSelectGame: (GameTarget) -> Unit,
     onRefreshDestinations: () -> Unit,
     onSetupStorageAccess: () -> Unit,
+    onWatchOptionalAd: () -> Unit = {},
     onConfirmInject: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selectedDest = gameDestinations[selectedGame] ?: GameDestinationStatus(target = selectedGame)
-    val pkgId = skin.activePackage?.id
-    val isWaitingForBrowserReturn = adGateState.isWaitingForReturn(skin.id, pkgId)
-    val isReadyToInject = adGateState.isReadyToInject(skin.id, pkgId)
-    val primaryButtonLabel = adGateState.buttonLabelFor(skin.id, pkgId)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -259,19 +257,15 @@ fun InjectionConfirmationDialog(
                 }
             }
 
-            if (isReadyToInject) {
-                Text(
-                    text = "Tap Inject below to begin installation.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = EmeraldSuccess
-                )
-            } else if (isWaitingForBrowserReturn) {
-                Text(
-                    text = "Return to bgminject from your browser to unlock the Inject button.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSilver
+            if (rewardedAdUiState != null) {
+                OptionalRewardedAdCard(
+                    uiState = rewardedAdUiState,
+                    onWatchOptionalAd = onWatchOptionalAd,
+                    compact = true
                 )
             }
+
+            bannerSlot?.invoke()
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -291,9 +285,9 @@ fun InjectionConfirmationDialog(
                 }
 
                 CrimsonPrimaryButton(
-                    text = primaryButtonLabel,
+                    text = "Inject",
                     icon = Icons.Rounded.Bolt,
-                    enabled = selectedDest.isAccessible && skin.isAvailableToInstall && !isWaitingForBrowserReturn,
+                    enabled = selectedDest.isAccessible && skin.isAvailableToInstall,
                     onClick = onConfirmInject,
                     modifier = Modifier
                         .weight(1.75f)

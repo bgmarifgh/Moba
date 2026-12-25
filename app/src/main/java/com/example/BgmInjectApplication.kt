@@ -7,6 +7,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.data.ads.AdMobManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.BackendConfig
@@ -30,6 +31,7 @@ class AppContainer(application: Application) {
 
     val database: AppDatabase = AppDatabase.create(application)
     val preferencesRepository = PreferencesRepository(application)
+    val adMobManager by lazy { AdMobManager(application) }
     val shizukuManager = ShizukuManager(application)
     val storageAccessHelper = StorageAccessHelper(application, shizukuManager)
 
