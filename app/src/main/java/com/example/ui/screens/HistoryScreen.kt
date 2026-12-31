@@ -43,6 +43,9 @@ fun HistoryScreen(
     bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.example.core.analytics.AnalyticsManager.trackHistoryViewed()
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),

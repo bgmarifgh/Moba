@@ -106,6 +106,9 @@ fun HomeScreen(
     bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.example.core.analytics.AnalyticsManager.trackHomeViewed()
+    }
     var searchQuery by remember { mutableStateOf("") }
     val matchingHeroes = remember(searchQuery, catalogueState.heroes) {
         val q = searchQuery.trim()

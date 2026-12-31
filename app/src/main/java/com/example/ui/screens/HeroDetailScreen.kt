@@ -82,6 +82,12 @@ fun HeroDetailScreen(
     bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    androidx.compose.runtime.LaunchedEffect(hero?.id) {
+        hero?.let {
+            com.example.core.analytics.AnalyticsManager.trackSkinListViewed(it.id)
+            com.example.core.analytics.AnalyticsManager.trackHeroSelected(it.id, it.name)
+        }
+    }
     if (hero == null) {
         Column(
             modifier = modifier

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.core.analytics.AnalyticsManager
 import com.example.core.model.RewardedAdLoadStatus
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
@@ -160,6 +161,7 @@ class AdMobManager(context: Context) {
         isLoading.set(true)
         loadingAdUnitId = adUnitId
         _loadStatus.value = RewardedAdLoadStatus.LOADING
+        AnalyticsManager.trackAdRequested("admob", "rewarded")
 
         runOnMain {
             val loadedSuccessfully = runCatching {
@@ -176,6 +178,7 @@ class AdMobManager(context: Context) {
                             loadedAdUnitId = adUnitId
                             _loadStatus.value = RewardedAdLoadStatus.READY
                             _statusMessage.value = null
+                            AnalyticsManager.trackAdLoaded("admob", "rewarded")
                             onLoaded?.invoke(rewardedAd)
                         }
 
@@ -185,6 +188,7 @@ class AdMobManager(context: Context) {
                             loadedRewardedAd = null
                             loadedAdUnitId = null
                             _loadStatus.value = RewardedAdLoadStatus.UNAVAILABLE
+                            AnalyticsManager.trackAdLoadFailed("admob", "rewarded", loadAdError.code.toString())
                             val msg = if (loadAdError.code == AdRequest.ERROR_CODE_NETWORK_ERROR) {
                                 "Unable to load optional ad due to a network error. You can still inject anytime."
                             } else {
@@ -201,6 +205,7 @@ class AdMobManager(context: Context) {
                 loadedRewardedAd = null
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.ERROR
+                AnalyticsManager.trackAdLoadFailed("admob", "rewarded", err.javaClass.simpleName)
                 val msg = "Optional rewarded ads are unavailable on this device. You can still inject anytime."
                 _statusMessage.value = msg
                 Log.w(TAG, "RewardedAd.load threw: ${err.message}")
@@ -233,6 +238,8 @@ class AdMobManager(context: Context) {
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.SHOWING
                 _statusMessage.value = null
+                AnalyticsManager.trackAdImpression("admob", "rewarded")
+                AnalyticsManager.trackRewardedAdStarted("admob")
             }
 
             override fun onAdDismissedFullScreenContent() {
@@ -240,7 +247,11 @@ class AdMobManager(context: Context) {
                 loadedRewardedAd = null
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.IDLE
-                onDismissed(rewardGrantedForAttempt.get())
+                val earned = rewardGrantedForAttempt.get()
+                if (earned) {
+                    AnalyticsManager.trackRewardedAdCompleted("admob")
+                }
+                onDismissed(earned)
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
@@ -248,6 +259,7 @@ class AdMobManager(context: Context) {
                 loadedRewardedAd = null
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.ERROR
+                AnalyticsManager.trackAdLoadFailed("admob", "rewarded", adError.code.toString())
                 val msg = "Optional ad could not be displayed. You can still inject anytime."
                 _statusMessage.value = msg
                 onShowFailed(msg)
@@ -256,8 +268,9 @@ class AdMobManager(context: Context) {
 
         runOnMain {
             runCatching {
-                ad.show(activity) {
+                ad.show(activity) { rewardItem ->
                     if (rewardGrantedForAttempt.compareAndSet(false, true)) {
+                        AnalyticsManager.trackRewardGranted("admob", rewardItem.amount.takeIf { it > 0 } ?: 60)
                         onRewardEarned(attemptToken)
                     }
                 }
@@ -266,6 +279,7 @@ class AdMobManager(context: Context) {
                 loadedRewardedAd = null
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.ERROR
+                AnalyticsManager.trackAdLoadFailed("admob", "rewarded", err.javaClass.simpleName)
                 val msg = "Optional ad could not be opened on this device. You can still inject anytime."
                 _statusMessage.value = msg
                 Log.w(TAG, "RewardedAd.show threw: ${err.message}")

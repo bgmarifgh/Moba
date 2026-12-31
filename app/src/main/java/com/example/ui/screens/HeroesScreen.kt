@@ -63,6 +63,9 @@ fun HeroesScreen(
     bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.example.core.analytics.AnalyticsManager.trackHeroListViewed()
+    }
     var selectedRole by remember(initialRoleFilter) { mutableStateOf(initialRoleFilter) }
     var searchQuery by remember { mutableStateOf("") }
 

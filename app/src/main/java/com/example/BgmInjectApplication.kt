@@ -7,7 +7,9 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.core.analytics.AnalyticsManager
 import com.example.data.ads.AdMobManager
+import com.example.data.ads.UnityAdsManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.BackendConfig
@@ -32,6 +34,7 @@ class AppContainer(application: Application) {
     val database: AppDatabase = AppDatabase.create(application)
     val preferencesRepository = PreferencesRepository(application)
     val adMobManager by lazy { AdMobManager(application) }
+    val unityAdsManager by lazy { UnityAdsManager(application) }
     val shizukuManager = ShizukuManager(application)
     val storageAccessHelper = StorageAccessHelper(application, shizukuManager)
 
@@ -72,6 +75,7 @@ class BgmInjectApplication : Application(), ImageLoaderFactory {
             return
         }
         BackendConfig.logDiagnosticsOnce()
+        AnalyticsManager.initialize(this)
     }
 
     private fun isPrivilegedOrSecondaryProcess(): Boolean {

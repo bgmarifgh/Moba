@@ -279,6 +279,8 @@ dependencies {
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.play.services.ads)
+  implementation(libs.posthog.android)
+  implementation(libs.unity.ads)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   implementation(libs.shizuku.api)

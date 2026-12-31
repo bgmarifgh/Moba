@@ -66,12 +66,38 @@ data class AdMobRewardedConfig(
             AdMobConfigResolver.isValidAdUnitId(adUnitId)
 }
 
+enum class AdProviderType(val raw: String, val label: String) {
+    ADMOB("admob", "AdMob"),
+    UNITY("unity", "Unity Ads");
+
+    companion object {
+        fun fromRaw(raw: String?): AdProviderType =
+            entries.firstOrNull { it.raw.equals(raw?.trim(), ignoreCase = true) } ?: ADMOB
+    }
+}
+
+data class UnityAdsConfig(
+    val enabled: Boolean = true,
+    val environment: String = "test",
+    val gameId: String = "5753281",
+    val bannerAdUnitId: String = "Banner_Android",
+    val interstitialAdUnitId: String = "Interstitial_Android",
+    val rewardedAdUnitId: String = "Rewarded_Android",
+    val testMode: Boolean = true,
+    val isConfigValid: Boolean = true
+) {
+    val hasUsableGameId: Boolean
+        get() = enabled && gameId.isNotBlank()
+}
+
 data class AdMobConfig(
     val schemaVersion: Int = AdMobConstants.SUPPORTED_SCHEMA_VERSION,
     val enabled: Boolean = false,
     val environment: AdMobEnvironment = AdMobEnvironment.TEST,
     val banner: AdMobBannerConfig = AdMobBannerConfig(),
     val rewarded: AdMobRewardedConfig = AdMobRewardedConfig(),
+    val activeProvider: AdProviderType = AdProviderType.ADMOB,
+    val unityConfig: UnityAdsConfig = UnityAdsConfig(),
     val isConfigValid: Boolean = false,
     val source: AdMobConfigSource = AdMobConfigSource.SAFE_FALLBACK,
     val validationNote: String? = null
@@ -202,6 +228,19 @@ object AdMobConfigResolver {
             ?.takeIf { it > 0 }
             ?: AdMobConstants.DEFAULT_REWARD_DURATION_MINUTES
 
+        val provider = AdProviderType.fromRaw(dto.activeProvider ?: dto.adProvider)
+        val rawUnity = dto.unityConfig
+        val unityAdsConfig = UnityAdsConfig(
+            enabled = rawUnity?.enabled ?: true,
+            environment = rawUnity?.environment ?: "test",
+            gameId = rawUnity?.gameId?.trim()?.takeIf { it.isNotBlank() } ?: "5753281",
+            bannerAdUnitId = rawUnity?.bannerAdUnitId?.trim()?.takeIf { it.isNotBlank() } ?: "Banner_Android",
+            interstitialAdUnitId = rawUnity?.interstitialAdUnitId?.trim()?.takeIf { it.isNotBlank() } ?: "Interstitial_Android",
+            rewardedAdUnitId = rawUnity?.rewardedAdUnitId?.trim()?.takeIf { it.isNotBlank() } ?: "Rewarded_Android",
+            testMode = rawUnity?.testMode ?: (env == AdMobEnvironment.TEST),
+            isConfigValid = true
+        )
+
         return when (env) {
             AdMobEnvironment.TEST -> {
                 // In test mode, strictly enforce official Google test IDs so production ads can never leak.
@@ -225,6 +264,8 @@ object AdMobConfigResolver {
                         rewardDurationMinutes = rewardMinutes,
                         isValid = true
                     ),
+                    activeProvider = provider,
+                    unityConfig = unityAdsConfig,
                     isConfigValid = true,
                     source = source,
                     validationNote = null
@@ -270,6 +311,8 @@ object AdMobConfigResolver {
                         rewardDurationMinutes = rewardMinutes,
                         isValid = rewardedIdsValid
                     ),
+                    activeProvider = provider,
+                    unityConfig = unityAdsConfig,
                     isConfigValid = true,
                     source = source,
                     validationNote = issues.takeIf { it.isNotEmpty() }?.joinToString("; ")

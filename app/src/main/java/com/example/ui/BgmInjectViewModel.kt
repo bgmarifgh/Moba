@@ -25,6 +25,7 @@ import com.example.core.model.ShizukuStatus
 import com.example.core.model.Skin
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
+import com.example.core.model.AdProviderType
 import com.example.core.model.ThemePreference
 import com.example.data.local.BackupFileEntity
 import com.example.data.local.InstallationHistoryEntity
@@ -82,6 +83,7 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     private val storageAccessHelper = container.storageAccessHelper
     private val shizukuManager = container.shizukuManager
     private val adMobManager = container.adMobManager
+    private val unityAdsManager = container.unityAdsManager
     private var adFreeExpiryTickerJob: Job? = null
 
     private val _catalogueState = MutableStateFlow(CatalogueUiState())
@@ -491,10 +493,6 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
             viewModelScope.launch { preferencesRepository.saveAdMobRewardState(currentReward) }
         }
 
-        if (!config.isConfigValid || !config.enabled || !config.rewarded.hasUsableAdUnit) {
-            _actionMessage.value = "Optional rewarded ads are currently unavailable. You can still inject anytime."
-            return
-        }
         if (currentReward.hasPendingReward) {
             _actionMessage.value = "Your ${AdMobRewardEngine.formatDurationLabel(currentReward.pendingRewardDurationMinutes)} ad-free reward is ready and will start on your next injection."
             return
@@ -507,22 +505,51 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
         val durationMinutes = config.rewarded.rewardDurationMinutes
             .takeIf { it > 0 } ?: AdMobConstants.DEFAULT_REWARD_DURATION_MINUTES
 
-        adMobManager.loadAndShowRewardedAd(
-            activity = activity,
-            adUnitId = config.rewarded.adUnitId,
-            onRewardEarned = { grantToken ->
-                onRewardedAdEarned(durationMinutes, grantToken)
-            },
-            onUnavailable = { message ->
-                _actionMessage.value = message
-            },
-            onDismissed = { earned ->
-                if (!earned) {
-                    _actionMessage.value = "Ad closed before completion. You can still inject anytime."
-                }
-                preloadRewardedIfEligible()
+        if (config.activeProvider == AdProviderType.UNITY) {
+            val unityCfg = config.unityConfig
+            if (!unityCfg.enabled || !unityCfg.hasUsableGameId) {
+                _actionMessage.value = "Unity Ads are currently unavailable. You can still inject anytime."
+                return
             }
-        )
+            unityAdsManager.initializeIfNeeded(unityCfg.gameId, unityCfg.testMode)
+            unityAdsManager.loadAndShowRewardedAd(
+                activity = activity,
+                adUnitId = unityCfg.rewardedAdUnitId,
+                onRewardEarned = { grantToken ->
+                    onRewardedAdEarned(durationMinutes, grantToken)
+                },
+                onUnavailable = { message ->
+                    _actionMessage.value = message
+                },
+                onDismissed = { earned ->
+                    if (!earned) {
+                        _actionMessage.value = "Ad closed before completion. You can still inject anytime."
+                    }
+                    preloadRewardedIfEligible()
+                }
+            )
+        } else {
+            if (!config.isConfigValid || !config.enabled || !config.rewarded.hasUsableAdUnit) {
+                _actionMessage.value = "Optional rewarded ads are currently unavailable. You can still inject anytime."
+                return
+            }
+            adMobManager.loadAndShowRewardedAd(
+                activity = activity,
+                adUnitId = config.rewarded.adUnitId,
+                onRewardEarned = { grantToken ->
+                    onRewardedAdEarned(durationMinutes, grantToken)
+                },
+                onUnavailable = { message ->
+                    _actionMessage.value = message
+                },
+                onDismissed = { earned ->
+                    if (!earned) {
+                        _actionMessage.value = "Ad closed before completion. You can still inject anytime."
+                    }
+                    preloadRewardedIfEligible()
+                }
+            )
+        }
     }
 
     fun shouldShowBanner(placement: AdMobPlacement): Boolean =
@@ -532,8 +559,12 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
         val cachedConfig = preferencesRepository.loadCachedAdMobConfig()
         if (cachedConfig != null) {
             _adMobConfig.value = cachedConfig
-            if (cachedConfig.enabled && (cachedConfig.banner.hasUsableAdUnit || cachedConfig.rewarded.hasUsableAdUnit)) {
-                adMobManager.initializeIfNeeded()
+            if (cachedConfig.enabled) {
+                if (cachedConfig.activeProvider == AdProviderType.UNITY) {
+                    unityAdsManager.initializeIfNeeded(cachedConfig.unityConfig.gameId, cachedConfig.unityConfig.testMode)
+                } else if (cachedConfig.banner.hasUsableAdUnit || cachedConfig.rewarded.hasUsableAdUnit) {
+                    adMobManager.initializeIfNeeded()
+                }
             }
         }
         val storedReward = preferencesRepository.loadAdMobRewardState()
@@ -551,7 +582,6 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     private fun applyRemoteAdMobConfig(appConfig: AppBackendConfig) {
         val remoteConfig = appConfig.adMobConfig ?: return
         if (!remoteConfig.isConfigValid) {
-            // Preserve previously cached valid config if remote payload is missing/unsupported.
             if (!_adMobConfig.value.isConfigValid) {
                 _adMobConfig.value = remoteConfig
             }
@@ -563,8 +593,12 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
                 preferencesRepository.saveCachedAdMobConfigJson(rawJson)
             }
         }
-        if (remoteConfig.enabled && (remoteConfig.banner.hasUsableAdUnit || remoteConfig.rewarded.hasUsableAdUnit)) {
-            adMobManager.initializeIfNeeded()
+        if (remoteConfig.enabled) {
+            if (remoteConfig.activeProvider == AdProviderType.UNITY) {
+                unityAdsManager.initializeIfNeeded(remoteConfig.unityConfig.gameId, remoteConfig.unityConfig.testMode)
+            } else if (remoteConfig.banner.hasUsableAdUnit || remoteConfig.rewarded.hasUsableAdUnit) {
+                adMobManager.initializeIfNeeded()
+            }
         }
         preloadRewardedIfEligible()
     }
@@ -573,10 +607,18 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
         val config = _adMobConfig.value
         val now = System.currentTimeMillis()
         val eligible = config.canOfferRewardedAd(_rewardState.value, now)
-        adMobManager.preloadRewardedAd(
-            adUnitId = config.rewarded.adUnitId,
-            enabled = eligible
-        )
+        if (config.activeProvider == AdProviderType.UNITY) {
+            val unityCfg = config.unityConfig
+            if (unityCfg.enabled && unityCfg.hasUsableGameId) {
+                unityAdsManager.initializeIfNeeded(unityCfg.gameId, unityCfg.testMode)
+                unityAdsManager.preloadRewardedAd(unityCfg.rewardedAdUnitId, eligible)
+            }
+        } else {
+            adMobManager.preloadRewardedAd(
+                adUnitId = config.rewarded.adUnitId,
+                enabled = eligible
+            )
+        }
     }
 
     private fun onRewardedAdEarned(durationMinutes: Int, grantToken: String) {

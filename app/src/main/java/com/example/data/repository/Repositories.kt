@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.core.analytics.AnalyticsManager
 import com.example.core.model.AppBackendConfig
 import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameProcessState
@@ -192,20 +193,27 @@ class SkinInstallationRepository(
                     phase = InstallPhase.DOWNLOADING,
                     statusDetail = "Downloading package v${pkg.version}…"
                 )
-                val zipFile = packageDownloader.downloadPackage(
-                    signedUrl = signedUrl,
-                    packageId = pkg.id,
-                    version = pkg.version,
-                    expectedSize = pkg.fileSize,
-                    expectedSha256 = pkg.sha256Checksum
-                ) { downloaded, total ->
-                    _installState.value = _installState.value.copy(
-                        phase = InstallPhase.DOWNLOADING,
-                        downloadedBytes = downloaded,
-                        totalBytes = if (total > 0L) total else pkg.fileSize,
-                        statusDetail = "Downloading (${formatBytes(downloaded)} / ${formatBytes(if (total > 0L) total else pkg.fileSize)})"
-                    )
+                AnalyticsManager.trackSkinDownloadStarted(skin.id, pkg.version)
+                val zipFile = try {
+                    packageDownloader.downloadPackage(
+                        signedUrl = signedUrl,
+                        packageId = pkg.id,
+                        version = pkg.version,
+                        expectedSize = pkg.fileSize,
+                        expectedSha256 = pkg.sha256Checksum
+                    ) { downloaded, total ->
+                        _installState.value = _installState.value.copy(
+                            phase = InstallPhase.DOWNLOADING,
+                            downloadedBytes = downloaded,
+                            totalBytes = if (total > 0L) total else pkg.fileSize,
+                            statusDetail = "Downloading (${formatBytes(downloaded)} / ${formatBytes(if (total > 0L) total else pkg.fileSize)})"
+                        )
+                    }
+                } catch (t: Throwable) {
+                    AnalyticsManager.trackSkinDownloadFailed(skin.id, t.message ?: "download_failed")
+                    throw t
                 }
+                AnalyticsManager.trackSkinDownloadCompleted(skin.id, pkg.version)
                 downloadedZipFile = zipFile
 
                 // 5. Verify SHA-256 checksum
@@ -217,7 +225,9 @@ class SkinInstallationRepository(
                 if (!ChecksumVerifier.verifySha256(zipFile, pkg.sha256Checksum)) {
                     zipFile.delete()
                     downloadedZipFile = null
-                    throw ChecksumMismatchException("Package checksum verification failed. The corrupted file was deleted.")
+                    val checksumErr = "Package checksum verification failed."
+                    AnalyticsManager.trackSkinDownloadFailed(skin.id, checksumErr)
+                    throw ChecksumMismatchException("$checksumErr The corrupted file was deleted.")
                 }
 
                 // 6. Validate flexible ZIP structure & path safety (all valid asset folders supported)
@@ -232,37 +242,45 @@ class SkinInstallationRepository(
                 assertGameNotRunning(lockedBackend, targetGame)
                 val autoBackup = preferencesRepository.autoBackupFlow.first()
                 currentPhase = InstallPhase.BACKING_UP
-                val report = backupAndInstallEngine.installValidatedPackage(
-                    zipFile = zipFile,
-                    validation = validation,
-                    targetStorage = resolvedTarget.storage,
-                    skinId = skin.id,
-                    heroId = hero.id,
-                    heroName = hero.name,
-                    skinName = skin.name,
-                    skinRarity = skin.rarity,
-                    skinArtworkUrl = skin.artworkUrl,
-                    packageId = pkg.id,
-                    packageVersion = pkg.version,
-                    autoBackup = autoBackup,
-                    targetGame = targetGame,
-                    verifiedAssetsPath = verifiedAssetsPath
-                ) { backingUp, currentFile, totalFiles, detail ->
-                    if (!backingUp) {
-                        gameFilesTouched = true
-                        currentPhase = InstallPhase.EXTRACTING
-                    } else {
-                        currentPhase = InstallPhase.BACKING_UP
+                AnalyticsManager.trackSkinInstallStarted(skin.id, targetGame.packageName)
+                val report = try {
+                    backupAndInstallEngine.installValidatedPackage(
+                        zipFile = zipFile,
+                        validation = validation,
+                        targetStorage = resolvedTarget.storage,
+                        skinId = skin.id,
+                        heroId = hero.id,
+                        heroName = hero.name,
+                        skinName = skin.name,
+                        skinRarity = skin.rarity,
+                        skinArtworkUrl = skin.artworkUrl,
+                        packageId = pkg.id,
+                        packageVersion = pkg.version,
+                        autoBackup = autoBackup,
+                        targetGame = targetGame,
+                        verifiedAssetsPath = verifiedAssetsPath
+                    ) { backingUp, currentFile, totalFiles, detail ->
+                        if (!backingUp) {
+                            gameFilesTouched = true
+                            currentPhase = InstallPhase.EXTRACTING
+                        } else {
+                            currentPhase = InstallPhase.BACKING_UP
+                        }
+                        _installState.value = _installState.value.copy(
+                            phase = if (backingUp) InstallPhase.BACKING_UP else InstallPhase.EXTRACTING,
+                            currentFileIndex = currentFile,
+                            totalFiles = totalFiles,
+                            detectedFolders = validation.detectedFolders,
+                            skippedCount = validation.skippedCount,
+                            statusDetail = detail
+                        )
                     }
-                    _installState.value = _installState.value.copy(
-                        phase = if (backingUp) InstallPhase.BACKING_UP else InstallPhase.EXTRACTING,
-                        currentFileIndex = currentFile,
-                        totalFiles = totalFiles,
-                        detectedFolders = validation.detectedFolders,
-                        skippedCount = validation.skippedCount,
-                        statusDetail = detail
-                    )
+                } catch (t: Throwable) {
+                    AnalyticsManager.trackSkinInstallFailed(skin.id, t.message ?: "install_failed")
+                    throw t
                 }
+
+                AnalyticsManager.trackSkinInstallCompleted(skin.id, targetGame.packageName)
 
                 // 10. Record verified success in history
                 recordHistory(

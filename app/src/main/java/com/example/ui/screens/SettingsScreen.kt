@@ -106,6 +106,9 @@ fun SettingsScreen(
     bannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.example.core.analytics.AnalyticsManager.trackSettingsViewed()
+    }
     var confirmRestoreAll by remember { mutableStateOf(false) }
 
     if (confirmRestoreAll) {
