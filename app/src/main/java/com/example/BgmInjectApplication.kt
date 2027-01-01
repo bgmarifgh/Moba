@@ -9,6 +9,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.core.analytics.AnalyticsManager
 import com.example.data.ads.AdMobManager
+import com.example.data.ads.AdsManager
 import com.example.data.ads.UnityAdsManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.PreferencesRepository
@@ -33,8 +34,9 @@ class AppContainer(application: Application) {
 
     val database: AppDatabase = AppDatabase.create(application)
     val preferencesRepository = PreferencesRepository(application)
-    val adMobManager by lazy { AdMobManager(application) }
-    val unityAdsManager by lazy { UnityAdsManager(application) }
+    val adsManager by lazy { AdsManager(application) }
+    val adMobManager: AdMobManager get() = adsManager.adMobManager
+    val unityAdsManager: UnityAdsManager get() = adsManager.unityAdsManager
     val shizukuManager = ShizukuManager(application)
     val storageAccessHelper = StorageAccessHelper(application, shizukuManager)
 

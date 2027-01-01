@@ -103,7 +103,9 @@ fun HomeScreen(
     onGrantStorageAccess: () -> Unit,
     onBrowseAllHeroes: () -> Unit,
     onOpenUpdateUrl: (String) -> Unit = {},
-    bannerSlot: (@Composable () -> Unit)? = null,
+    bannerSlotTop: (@Composable () -> Unit)? = null,
+    bannerSlotMid: (@Composable () -> Unit)? = null,
+    bannerSlotBottom: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -245,6 +247,13 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Banner placement 1 (top of Home)
+        if (bannerSlotTop != null) {
+            item(key = "ad_banner_home_1") {
+                bannerSlotTop()
             }
         }
 
@@ -402,6 +411,13 @@ fun HomeScreen(
             }
         }
 
+        // Banner placement 2 (mid Home)
+        if (bannerSlotMid != null) {
+            item(key = "ad_banner_home_2") {
+                bannerSlotMid()
+            }
+        }
+
         // Status Gate: Loading / Not Configured / Error / Real Catalogue Sections
         when (val status = catalogueState.status) {
             CatalogueStatus.Loading -> {
@@ -528,11 +544,13 @@ fun HomeScreen(
                         )
                     }
                 }
-                if (bannerSlot != null) {
-                    item(key = "admob_banner_home") {
-                        bannerSlot()
-                    }
-                }
+            }
+        }
+
+        // Banner placement 3 (bottom of Home)
+        if (bannerSlotBottom != null) {
+            item(key = "ad_banner_home_3") {
+                bannerSlotBottom()
             }
         }
     }

@@ -87,9 +87,10 @@ import com.example.core.model.RecommendedBackendAction
 import com.example.core.model.StorageMode
 import com.example.data.remote.BackendConfig
 import com.example.ui.BgmInjectViewModel
-import com.example.ui.components.AdMobBannerSlot
+import com.example.ui.components.AdFreeStatusBadge
 import com.example.ui.components.InjectionConfirmationDialog
 import com.example.ui.components.InstallProgressSheet
+import com.example.ui.components.ManagedBannerSlot
 import com.example.ui.navigation.HeroDetailRoute
 import com.example.ui.navigation.HeroesRoute
 import com.example.ui.navigation.HistoryRoute
@@ -177,6 +178,7 @@ private fun BgmInjectRoot(
     val adMobConfig by viewModel.adMobConfig.collectAsStateWithLifecycle()
     val rewardState by viewModel.rewardState.collectAsStateWithLifecycle()
     val nowMillis by viewModel.nowMillis.collectAsStateWithLifecycle()
+    val nowElapsedMillis by viewModel.nowElapsedMillis.collectAsStateWithLifecycle()
     val rewardedAdUiState by viewModel.rewardedAdUiState.collectAsStateWithLifecycle()
     val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
     val safStatus by viewModel.safStatus.collectAsStateWithLifecycle()
@@ -222,23 +224,19 @@ private fun BgmInjectRoot(
         }
     }
 
-    fun triggerOptionalRewardedAd() {
-        val activity = context as? Activity
-        if (activity == null) {
-            viewModel.showMessage("Optional rewarded ads are unavailable right now. You can still inject anytime.")
-            return
+    fun bannerSlotFor(placement: AdMobPlacement, placementKey: String): (@Composable () -> Unit)? {
+        if (!adMobConfig.shouldShowBanner(placement, rewardState, nowMillis, nowElapsedMillis)) {
+            return null
         }
-        viewModel.watchOptionalRewardedAd(activity)
-    }
-
-    fun bannerSlotFor(placement: AdMobPlacement): (@Composable () -> Unit)? {
-        if (!adMobConfig.shouldShowBanner(placement, rewardState, nowMillis)) return null
         return {
-            AdMobBannerSlot(
+            ManagedBannerSlot(
+                placementKey = placementKey,
                 placement = placement,
                 adMobConfig = adMobConfig,
                 rewardState = rewardState,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                nowElapsedMillis = nowElapsedMillis,
+                adsManager = viewModel.adsManager
             )
         }
     }
@@ -389,7 +387,9 @@ private fun BgmInjectRoot(
                                     navigateTopLevel(HeroesRoute())
                                 },
                                 onOpenUpdateUrl = { url -> openExternalHttpsUrl(url) },
-                                bannerSlot = bannerSlotFor(AdMobPlacement.HOME),
+                                bannerSlotTop = bannerSlotFor(AdMobPlacement.HOME, "home_1"),
+                                bannerSlotMid = bannerSlotFor(AdMobPlacement.HOME, "home_2"),
+                                bannerSlotBottom = bannerSlotFor(AdMobPlacement.HOME, "home_3"),
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -404,7 +404,9 @@ private fun BgmInjectRoot(
                                     navController.navigate(HeroDetailRoute(heroId))
                                 },
                                 onRefresh = viewModel::refreshCatalogue,
-                                bannerSlot = bannerSlotFor(AdMobPlacement.CATALOGUE),
+                                bannerSlotTop = bannerSlotFor(AdMobPlacement.CATALOGUE, "catalogue_1"),
+                                bannerSlotMid = bannerSlotFor(AdMobPlacement.CATALOGUE, "catalogue_2"),
+                                bannerSlotBottom = bannerSlotFor(AdMobPlacement.CATALOGUE, "catalogue_3"),
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -422,7 +424,9 @@ private fun BgmInjectRoot(
                                 onInjectSkin = viewModel::requestInjectionConfirmation,
                                 onRestoreSkin = viewModel::restoreSkin,
                                 onGrantStorageAccess = ::handleStorageSetupOrFix,
-                                bannerSlot = bannerSlotFor(AdMobPlacement.HERO_DETAILS)
+                                bannerSlotTop = bannerSlotFor(AdMobPlacement.HERO_DETAILS, "injection_1"),
+                                bannerSlotMid = bannerSlotFor(AdMobPlacement.HERO_DETAILS, "injection_2"),
+                                bannerSlotBottom = bannerSlotFor(AdMobPlacement.HERO_DETAILS, "injection_3")
                             )
                         }
 
@@ -438,7 +442,9 @@ private fun BgmInjectRoot(
                                 onBrowseHeroes = {
                                     navigateTopLevel(HeroesRoute())
                                 },
-                                bannerSlot = bannerSlotFor(AdMobPlacement.MY_SKINS),
+                                bannerSlotTop = bannerSlotFor(AdMobPlacement.MY_SKINS, "my_skins_1"),
+                                bannerSlotMid = bannerSlotFor(AdMobPlacement.MY_SKINS, "my_skins_2"),
+                                bannerSlotBottom = bannerSlotFor(AdMobPlacement.MY_SKINS, "my_skins_3"),
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -446,7 +452,9 @@ private fun BgmInjectRoot(
                         composable<HistoryRoute> {
                             HistoryScreen(
                                 historyItems = historyItems,
-                                bannerSlot = bannerSlotFor(AdMobPlacement.HISTORY),
+                                bannerSlotTop = bannerSlotFor(AdMobPlacement.HISTORY, "history_1"),
+                                bannerSlotMid = bannerSlotFor(AdMobPlacement.HISTORY, "history_2"),
+                                bannerSlotBottom = bannerSlotFor(AdMobPlacement.HISTORY, "history_3"),
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -480,11 +488,25 @@ private fun BgmInjectRoot(
                                 onClearDownloadCache = viewModel::clearDownloadCache,
                                 onThemeSelected = viewModel::setThemePreference,
                                 rewardedAdUiState = rewardedAdUiState,
-                                onWatchOptionalAd = ::triggerOptionalRewardedAd,
-                                bannerSlot = bannerSlotFor(AdMobPlacement.SETTINGS),
+                                bannerSlotTop = bannerSlotFor(AdMobPlacement.SETTINGS, "settings_1"),
+                                bannerSlotMid = bannerSlotFor(AdMobPlacement.SETTINGS, "settings_2"),
+                                bannerSlotBottom = bannerSlotFor(AdMobPlacement.SETTINGS, "settings_3"),
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
+                    }
+
+                    // Compact 1-hour ad-free countdown pill (non-blocking)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = rewardedAdUiState.isAdFreeActive,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(top = 12.dp, end = 16.dp)
+                    ) {
+                        AdFreeStatusBadge(uiState = rewardedAdUiState)
                     }
 
                     // Floating iPhone-like Glass Bottom Bar (Phone / Compact)
@@ -512,12 +534,13 @@ private fun BgmInjectRoot(
             gameDestinations = gameDestinations,
             storageState = storageState,
             rewardedAdUiState = rewardedAdUiState,
-            bannerSlot = bannerSlotFor(AdMobPlacement.SKIN_DETAILS),
+            bannerSlotTop = bannerSlotFor(AdMobPlacement.SKIN_DETAILS, "confirm_1"),
+            bannerSlotMid = bannerSlotFor(AdMobPlacement.SKIN_DETAILS, "confirm_2"),
+            bannerSlotBottom = bannerSlotFor(AdMobPlacement.SKIN_DETAILS, "confirm_3"),
             onSelectGame = viewModel::selectGameTarget,
             onRefreshDestinations = viewModel::refreshGameDestinations,
             onSetupStorageAccess = ::handleStorageSetupOrFix,
-            onWatchOptionalAd = ::triggerOptionalRewardedAd,
-            onConfirmInject = viewModel::confirmAndStartInjection,
+            onConfirmInject = { viewModel.confirmAndStartInjection(context as? Activity) },
             onDismiss = viewModel::dismissInjectionConfirmation
         )
     }

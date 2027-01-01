@@ -292,7 +292,7 @@ class AdGateAndUpdateBannerTest {
     }
 
     @Test
-    fun `injection confirmation dialog allows immediate Inject without watching an ad`() {
+    fun `injection confirmation dialog renders mandatory rewarded notice and single INJECT button`() {
         val hero = sampleHero(portraitUrl = null)
         val skin = sampleSkin()
         val dests = mapOf(
@@ -313,7 +313,6 @@ class AdGateAndUpdateBannerTest {
         )
 
         var injectClicks = 0
-        var optionalAdClicks = 0
         composeTestRule.setContent {
             BgmInjectTheme {
                 InjectionConfirmationDialog(
@@ -329,7 +328,6 @@ class AdGateAndUpdateBannerTest {
                     onSelectGame = {},
                     onRefreshDestinations = {},
                     onSetupStorageAccess = {},
-                    onWatchOptionalAd = { optionalAdClicks++ },
                     onConfirmInject = { injectClicks++ },
                     onDismiss = {}
                 )
@@ -337,19 +335,19 @@ class AdGateAndUpdateBannerTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("watch_optional_rewarded_ad_button")
+        composeTestRule.onNodeWithTag("mandatory_reward_notice_card")
             .performScrollTo()
             .assertIsDisplayed()
-            .assertIsEnabled()
+        composeTestRule.onNodeWithTag("watch_optional_rewarded_ad_button")
+            .assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("confirm_inject_button")
             .performScrollTo()
             .assertIsDisplayed()
             .assertIsEnabled()
-            .assertTextContains("Inject")
+            .assertTextContains("INJECT")
             .performClick()
 
         assertEquals(1, injectClicks)
-        assertEquals(0, optionalAdClicks)
     }
 }

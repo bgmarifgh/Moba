@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,7 +27,9 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
 import com.example.core.model.Hero
+import com.example.core.model.InjectionAdFlowState
 import com.example.core.model.RewardedAdUiState
 import com.example.core.model.Skin
 import com.example.core.model.StorageAccessState
@@ -73,19 +75,26 @@ fun InjectionConfirmationDialog(
     gameDestinations: Map<GameTarget, GameDestinationStatus>,
     storageState: StorageAccessState,
     rewardedAdUiState: RewardedAdUiState? = null,
-    bannerSlot: (@Composable () -> Unit)? = null,
+    bannerSlotTop: (@Composable () -> Unit)? = null,
+    bannerSlotMid: (@Composable () -> Unit)? = null,
+    bannerSlotBottom: (@Composable () -> Unit)? = null,
     onSelectGame: (GameTarget) -> Unit,
     onRefreshDestinations: () -> Unit,
     onSetupStorageAccess: () -> Unit,
-    onWatchOptionalAd: () -> Unit = {},
     onConfirmInject: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selectedDest = gameDestinations[selectedGame] ?: GameDestinationStatus(target = selectedGame)
+    val adFlowState = rewardedAdUiState?.injectionAdFlowState ?: InjectionAdFlowState.Idle
+    val isAdBusy = adFlowState is InjectionAdFlowState.Loading ||
+        adFlowState is InjectionAdFlowState.Showing ||
+        adFlowState is InjectionAdFlowState.Verified
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!isAdBusy) onDismiss()
+        },
         sheetState = sheetState,
         containerColor = CharcoalBase,
         contentColor = TextPureWhite,
@@ -131,7 +140,7 @@ fun InjectionConfirmationDialog(
                     }
                 }
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = { if (!isAdBusy) onDismiss() },
                     modifier = Modifier.testTag("confirm_dialog_close")
                 ) {
                     Icon(
@@ -141,6 +150,9 @@ fun InjectionConfirmationDialog(
                     )
                 }
             }
+
+            // Banner placement 1 (top of injection sheet)
+            bannerSlotTop?.invoke()
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -170,7 +182,7 @@ fun InjectionConfirmationDialog(
                 GameDestinationOptionCard(
                     status = destStatus,
                     isSelected = isSelected,
-                    onClick = { onSelectGame(target) }
+                    onClick = { if (!isAdBusy) onSelectGame(target) }
                 )
             }
 
@@ -227,6 +239,9 @@ fun InjectionConfirmationDialog(
                 }
             }
 
+            // Banner placement 2 (middle of injection sheet)
+            bannerSlotMid?.invoke()
+
             if (!selectedDest.isAccessible) {
                 OutlinedButton(
                     onClick = {
@@ -258,14 +273,14 @@ fun InjectionConfirmationDialog(
             }
 
             if (rewardedAdUiState != null) {
-                OptionalRewardedAdCard(
+                MandatoryRewardNoticeCard(
                     uiState = rewardedAdUiState,
-                    onWatchOptionalAd = onWatchOptionalAd,
-                    compact = true
+                    onRetry = onConfirmInject
                 )
             }
 
-            bannerSlot?.invoke()
+            // Banner placement 3 (above action buttons)
+            bannerSlotBottom?.invoke()
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -273,6 +288,7 @@ fun InjectionConfirmationDialog(
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
+                    enabled = !isAdBusy,
                     modifier = Modifier
                         .weight(0.85f)
                         .height(50.dp)
@@ -284,15 +300,44 @@ fun InjectionConfirmationDialog(
                     Text("Cancel", maxLines = 1)
                 }
 
-                CrimsonPrimaryButton(
-                    text = "Inject",
-                    icon = Icons.Rounded.Bolt,
-                    enabled = selectedDest.isAccessible && skin.isAvailableToInstall,
-                    onClick = onConfirmInject,
-                    modifier = Modifier
-                        .weight(1.75f)
-                        .testTag("confirm_inject_button")
-                )
+                // Single primary injection action: INJECT (gates behind mandatory rewarded video when no exemption is active)
+                if (isAdBusy) {
+                    Button(
+                        onClick = {},
+                        enabled = false,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            disabledContainerColor = CrimsonAccent.copy(alpha = 0.55f),
+                            disabledContentColor = TextPureWhite
+                        ),
+                        modifier = Modifier
+                            .weight(1.75f)
+                            .height(50.dp)
+                            .testTag("confirm_inject_button")
+                    ) {
+                        CircularProgressIndicator(
+                            color = TextPureWhite,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (adFlowState is InjectionAdFlowState.Loading) "Loading Ad…" else "INJECT",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                } else {
+                    CrimsonPrimaryButton(
+                        text = "INJECT",
+                        icon = Icons.Rounded.Bolt,
+                        enabled = selectedDest.isAccessible && skin.isAvailableToInstall,
+                        onClick = onConfirmInject,
+                        modifier = Modifier
+                            .weight(1.75f)
+                            .testTag("confirm_inject_button")
+                    )
+                }
             }
         }
     }

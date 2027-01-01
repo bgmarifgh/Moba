@@ -160,12 +160,20 @@ class NeonApiClient(
         }
 
         val rawAdMobDto = dto.resolveAdMobConfig()
+        val resolvedProviderOverride = dto.resolveActiveProvider()
+        val resolvedUnityOverride = dto.resolveUnityConfig()
         val resolvedAdMob = AdMobConfigResolver.resolve(
             dto = rawAdMobDto,
-            source = AdMobConfigSource.REMOTE
+            source = AdMobConfigSource.REMOTE,
+            activeProviderOverride = resolvedProviderOverride,
+            unityConfigOverride = resolvedUnityOverride
         )
         val rawAdMobJson = if (resolvedAdMob.isConfigValid && rawAdMobDto != null) {
-            runCatching { json.encodeToString(AdMobConfigDto.serializer(), rawAdMobDto) }.getOrNull()
+            val normalizedForCache = rawAdMobDto.copy(
+                activeProvider = resolvedProviderOverride ?: rawAdMobDto.activeProvider,
+                unityConfig = resolvedUnityOverride ?: rawAdMobDto.unityConfig
+            )
+            runCatching { json.encodeToString(AdMobConfigDto.serializer(), normalizedForCache) }.getOrNull()
         } else {
             null
         }

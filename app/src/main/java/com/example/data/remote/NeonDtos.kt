@@ -234,6 +234,19 @@ data class AdMobRewardedDto(
 )
 
 @Serializable
+data class AdMobInterstitialDto(
+    val enabled: Boolean = false,
+    @SerialName("app_id") val appId: String? = null,
+    @SerialName("ad_unit_id") val adUnitId: String? = null
+)
+
+@Serializable
+data class AdMobNativeDto(
+    val enabled: Boolean = false,
+    @SerialName("ad_unit_id") val adUnitId: String? = null
+)
+
+@Serializable
 data class UnityAdsConfigDto(
     val enabled: Boolean = true,
     val environment: String = "test",
@@ -241,6 +254,9 @@ data class UnityAdsConfigDto(
     @SerialName("banner_ad_unit_id") val bannerAdUnitId: String? = null,
     @SerialName("interstitial_ad_unit_id") val interstitialAdUnitId: String? = null,
     @SerialName("rewarded_ad_unit_id") val rewardedAdUnitId: String? = null,
+    @SerialName("banner_enabled") val bannerEnabled: Boolean? = null,
+    @SerialName("interstitial_enabled") val interstitialEnabled: Boolean? = null,
+    @SerialName("rewarded_enabled") val rewardedEnabled: Boolean? = null,
     @SerialName("test_mode") val testMode: Boolean? = null
 )
 
@@ -253,7 +269,11 @@ data class AdMobConfigDto(
     @SerialName("ad_provider") val adProvider: String? = null,
     val banner: AdMobBannerDto? = null,
     val rewarded: AdMobRewardedDto? = null,
-    @SerialName("unity_config") val unityConfig: UnityAdsConfigDto? = null
+    val interstitial: AdMobInterstitialDto? = null,
+    val native: AdMobNativeDto? = null,
+    @SerialName("unity_config") val unityConfig: UnityAdsConfigDto? = null,
+    @SerialName("config_version") val configVersion: Int? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
 )
 
 @Serializable

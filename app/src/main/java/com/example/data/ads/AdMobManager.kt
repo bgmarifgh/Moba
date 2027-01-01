@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.example.core.analytics.AnalyticsManager
+import com.example.core.model.AdMobConstants
 import com.example.core.model.RewardedAdLoadStatus
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
@@ -14,6 +15,7 @@ import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +23,11 @@ import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Google AdMob manager strictly enforcing rewarded format separation,
+ * ServerSideVerificationOptions tagging, single-flight initialization,
+ * and duplicate-show / duplicate-reward guards.
+ */
 class AdMobManager(context: Context) {
 
     private val appContext = context.applicationContext
@@ -33,6 +40,9 @@ class AdMobManager(context: Context) {
     private var loadedRewardedAd: RewardedAd? = null
     private var loadedAdUnitId: String? = null
     private var loadingAdUnitId: String? = null
+
+    private val _isInitializedFlow = MutableStateFlow(false)
+    val isInitializedFlow: StateFlow<Boolean> = _isInitializedFlow.asStateFlow()
 
     private val _loadStatus = MutableStateFlow(RewardedAdLoadStatus.IDLE)
     val loadStatus: StateFlow<RewardedAdLoadStatus> = _loadStatus.asStateFlow()
@@ -49,14 +59,27 @@ class AdMobManager(context: Context) {
     }
 
     fun initializeIfNeeded() {
+        if (initCompleted.get()) {
+            _isInitializedFlow.value = true
+            return
+        }
         if (!initStarted.compareAndSet(false, true)) return
+        _loadStatus.value = RewardedAdLoadStatus.INITIALIZING
         runOnMain {
             runCatching {
+                Log.i(TAG, "Initializing Google Mobile Ads SDK...")
                 MobileAds.initialize(appContext) {
                     initCompleted.set(true)
+                    _isInitializedFlow.value = true
+                    if (_loadStatus.value == RewardedAdLoadStatus.INITIALIZING) {
+                        _loadStatus.value = RewardedAdLoadStatus.IDLE
+                    }
+                    Log.i(TAG, "Google Mobile Ads SDK initialized successfully.")
                 }
             }.onFailure { err ->
                 initStarted.set(false)
+                _isInitializedFlow.value = false
+                _loadStatus.value = RewardedAdLoadStatus.ERROR
                 Log.w(TAG, "AdMob SDK initialization unavailable: ${err.message}")
             }
         }
@@ -71,6 +94,10 @@ class AdMobManager(context: Context) {
             clearLoadedAd()
             _loadStatus.value = RewardedAdLoadStatus.IDLE
             _statusMessage.value = null
+            return
+        }
+        if (cleanId == AdMobConstants.TEST_BANNER_AD_UNIT_ID) {
+            Log.e(TAG, "Blocked banner unit ID from being loaded as rewarded ad!")
             return
         }
         initializeIfNeeded()
@@ -96,16 +123,18 @@ class AdMobManager(context: Context) {
     fun loadAndShowRewardedAd(
         activity: Activity,
         adUnitId: String,
+        anonymousUserId: String?,
         onRewardEarned: (grantToken: String) -> Unit,
         onUnavailable: (String) -> Unit,
         onDismissed: (earnedReward: Boolean) -> Unit
     ) {
         val cleanId = adUnitId.trim()
-        if (cleanId.isEmpty()) {
-            onUnavailable("Optional rewarded ads are not configured right now.")
+        if (cleanId.isEmpty() || cleanId == AdMobConstants.TEST_BANNER_AD_UNIT_ID) {
+            onUnavailable("Video advertisements are not properly configured right now. Please try again later.")
             return
         }
         if (isShowing.get()) {
+            Log.d(TAG, "AdMob rewarded ad is already showing; ignoring duplicate call.")
             return
         }
         initializeIfNeeded()
@@ -116,6 +145,7 @@ class AdMobManager(context: Context) {
             showLoadedAd(
                 activity = activity,
                 ad = existing,
+                anonymousUserId = anonymousUserId,
                 onRewardEarned = onRewardEarned,
                 onShowFailed = onUnavailable,
                 onDismissed = onDismissed
@@ -124,12 +154,12 @@ class AdMobManager(context: Context) {
         }
 
         if (isLoading.get() && loadingAdUnitId == cleanId) {
-            _statusMessage.value = "Optional ad is still loading. Please try again in a moment."
+            _statusMessage.value = "Video advertisement is still loading. Please try again in a moment."
             return
         }
 
         _loadStatus.value = RewardedAdLoadStatus.LOADING
-        _statusMessage.value = "Loading optional rewarded ad…"
+        _statusMessage.value = "Loading video ad…"
         loadRewardedInternal(
             adUnitId = cleanId,
             onLoaded = { ad ->
@@ -137,11 +167,13 @@ class AdMobManager(context: Context) {
                 if (targetActivity == null || targetActivity.isFinishing || targetActivity.isDestroyed) {
                     _loadStatus.value = RewardedAdLoadStatus.READY
                     _statusMessage.value = null
+                    onUnavailable("Unable to display video ad right now. Please try again.")
                     return@loadRewardedInternal
                 }
                 showLoadedAd(
                     activity = targetActivity,
                     ad = ad,
+                    anonymousUserId = anonymousUserId,
                     onRewardEarned = onRewardEarned,
                     onShowFailed = onUnavailable,
                     onDismissed = onDismissed
@@ -161,6 +193,7 @@ class AdMobManager(context: Context) {
         isLoading.set(true)
         loadingAdUnitId = adUnitId
         _loadStatus.value = RewardedAdLoadStatus.LOADING
+        Log.i(TAG, "Loading AdMob rewarded ad unit: $adUnitId")
         AnalyticsManager.trackAdRequested("admob", "rewarded")
 
         runOnMain {
@@ -178,6 +211,7 @@ class AdMobManager(context: Context) {
                             loadedAdUnitId = adUnitId
                             _loadStatus.value = RewardedAdLoadStatus.READY
                             _statusMessage.value = null
+                            Log.i(TAG, "AdMob rewarded ad loaded: unit=$adUnitId")
                             AnalyticsManager.trackAdLoaded("admob", "rewarded")
                             onLoaded?.invoke(rewardedAd)
                         }
@@ -188,11 +222,15 @@ class AdMobManager(context: Context) {
                             loadedRewardedAd = null
                             loadedAdUnitId = null
                             _loadStatus.value = RewardedAdLoadStatus.UNAVAILABLE
+                            Log.w(TAG, "AdMob rewarded load failed: code=${loadAdError.code}, msg=${loadAdError.message}")
                             AnalyticsManager.trackAdLoadFailed("admob", "rewarded", loadAdError.code.toString())
-                            val msg = if (loadAdError.code == AdRequest.ERROR_CODE_NETWORK_ERROR) {
-                                "Unable to load optional ad due to a network error. You can still inject anytime."
-                            } else {
-                                "No optional rewarded ad is available right now. You can still inject anytime."
+                            val msg = when (loadAdError.code) {
+                                AdRequest.ERROR_CODE_NETWORK_ERROR ->
+                                    "Unable to load video ad due to a network issue. Please check your connection and retry."
+                                AdRequest.ERROR_CODE_NO_FILL ->
+                                    "No video advertisement is available right now. Please try again in a moment."
+                                else ->
+                                    "Unable to load video advertisement right now. Please try again."
                             }
                             _statusMessage.value = msg
                             onFailed?.invoke(msg)
@@ -206,7 +244,7 @@ class AdMobManager(context: Context) {
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.ERROR
                 AnalyticsManager.trackAdLoadFailed("admob", "rewarded", err.javaClass.simpleName)
-                val msg = "Optional rewarded ads are unavailable on this device. You can still inject anytime."
+                val msg = "Unable to load video advertisement right now. Please try again."
                 _statusMessage.value = msg
                 Log.w(TAG, "RewardedAd.load threw: ${err.message}")
                 onFailed?.invoke(msg)
@@ -222,6 +260,7 @@ class AdMobManager(context: Context) {
     private fun showLoadedAd(
         activity: Activity,
         ad: RewardedAd,
+        anonymousUserId: String?,
         onRewardEarned: (grantToken: String) -> Unit,
         onShowFailed: (String) -> Unit,
         onDismissed: (earnedReward: Boolean) -> Unit
@@ -230,7 +269,17 @@ class AdMobManager(context: Context) {
             return
         }
         val rewardGrantedForAttempt = AtomicBoolean(false)
-        val attemptToken = UUID.randomUUID().toString()
+        val attemptToken = "admob_${UUID.randomUUID()}"
+
+        // Attach SSV metadata for backend reward verification where webhook endpoint is configured.
+        runCatching {
+            val ssvBuilder = ServerSideVerificationOptions.Builder()
+                .setCustomData(attemptToken)
+            if (!anonymousUserId.isNullOrBlank()) {
+                ssvBuilder.setUserId(anonymousUserId)
+            }
+            ad.setServerSideVerificationOptions(ssvBuilder.build())
+        }
 
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
@@ -238,8 +287,13 @@ class AdMobManager(context: Context) {
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.SHOWING
                 _statusMessage.value = null
+                Log.i(TAG, "AdMob rewarded ad displayed: attempt=$attemptToken")
                 AnalyticsManager.trackAdImpression("admob", "rewarded")
                 AnalyticsManager.trackRewardedAdStarted("admob")
+            }
+
+            override fun onAdClicked() {
+                AnalyticsManager.trackAdClicked("admob", "rewarded")
             }
 
             override fun onAdDismissedFullScreenContent() {
@@ -248,6 +302,7 @@ class AdMobManager(context: Context) {
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.IDLE
                 val earned = rewardGrantedForAttempt.get()
+                Log.i(TAG, "AdMob rewarded ad dismissed: earned=$earned, attempt=$attemptToken")
                 if (earned) {
                     AnalyticsManager.trackRewardedAdCompleted("admob")
                 }
@@ -259,8 +314,9 @@ class AdMobManager(context: Context) {
                 loadedRewardedAd = null
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.ERROR
+                Log.w(TAG, "AdMob rewarded show failed: code=${adError.code}, msg=${adError.message}")
                 AnalyticsManager.trackAdLoadFailed("admob", "rewarded", adError.code.toString())
-                val msg = "Optional ad could not be displayed. You can still inject anytime."
+                val msg = "Could not display video ad. Please retry in a moment."
                 _statusMessage.value = msg
                 onShowFailed(msg)
             }
@@ -268,9 +324,10 @@ class AdMobManager(context: Context) {
 
         runOnMain {
             runCatching {
-                ad.show(activity) { rewardItem ->
+                ad.show(activity) {
                     if (rewardGrantedForAttempt.compareAndSet(false, true)) {
-                        AnalyticsManager.trackRewardGranted("admob", rewardItem.amount.takeIf { it > 0 } ?: 60)
+                        Log.i(TAG, "AdMob reward earned callback verified: attempt=$attemptToken")
+                        AnalyticsManager.trackRewardGranted("admob", AdMobConstants.EXEMPTION_DURATION_MINUTES)
                         onRewardEarned(attemptToken)
                     }
                 }
@@ -280,7 +337,7 @@ class AdMobManager(context: Context) {
                 loadedAdUnitId = null
                 _loadStatus.value = RewardedAdLoadStatus.ERROR
                 AnalyticsManager.trackAdLoadFailed("admob", "rewarded", err.javaClass.simpleName)
-                val msg = "Optional ad could not be opened on this device. You can still inject anytime."
+                val msg = "Could not open video ad. Please retry in a moment."
                 _statusMessage.value = msg
                 Log.w(TAG, "RewardedAd.show threw: ${err.message}")
                 onShowFailed(msg)

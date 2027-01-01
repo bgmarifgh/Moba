@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -13,12 +14,13 @@ import com.example.core.model.AdMobEnvironment
 import com.example.core.model.AdMobPlacement
 import com.example.core.model.AdMobRewardEngine
 import com.example.core.model.AdMobRewardState
+import com.example.core.model.AdProviderType
 import com.example.core.model.RewardedAdUiState
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.AdMobConfigDto
 import com.example.data.remote.BackendApiException
 import com.example.data.remote.NeonApiClient
-import com.example.ui.components.OptionalRewardedAdCard
+import com.example.ui.components.AdFreeStatusCard
 import com.example.ui.theme.BgmInjectTheme
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -77,7 +79,8 @@ class AdMobIntegrationTest {
         rewardedAppId: String = AdMobConstants.TEST_APP_ID,
         rewardedUnitId: String = AdMobConstants.TEST_REWARDED_AD_UNIT_ID,
         rewardDurationMinutes: Int = 60,
-        schemaVersion: Int = 1
+        schemaVersion: Int = 1,
+        extraFields: String = ""
     ): String = """
         {
           "schema_version": $schemaVersion,
@@ -102,17 +105,28 @@ class AdMobIntegrationTest {
             "app_id": "$rewardedAppId",
             "ad_unit_id": "$rewardedUnitId",
             "reward_duration_minutes": $rewardDurationMinutes
-          }
+          }$extraFields
         }
     """.trimIndent()
 
     @Test
-    fun `parses top-level admob_config first and ignores private admob_production_ids`() = runTest {
+    fun `parses top-level admob_config, enforces exact 60m exemption, and resolves top-level unity provider`() = runTest {
         val topLevel = canonicalConfigJson(rewardDurationMinutes = 90)
         val nested = canonicalConfigJson(enabled = false, rewardDurationMinutes = 30)
         val body = """
             {
               "ok": true,
+              "active_provider": "unity",
+              "unity_config": {
+                "enabled": true,
+                "environment": "test",
+                "game_id": "5753281",
+                "banner_ad_unit_id": "Banner_Android",
+                "rewarded_ad_unit_id": "Rewarded_Android",
+                "banner_enabled": true,
+                "rewarded_enabled": true,
+                "test_mode": true
+              },
               "admob_config": $topLevel,
               "admob_production_ids": {
                 "banner_app_id": "ca-app-pub-9999999999999999~1111111111",
@@ -131,7 +145,11 @@ class AdMobIntegrationTest {
         assertTrue(admob!!.isConfigValid)
         assertTrue(admob.enabled)
         assertEquals(AdMobEnvironment.TEST, admob.environment)
-        assertEquals(90, admob.rewarded.rewardDurationMinutes)
+        assertEquals(AdProviderType.UNITY, admob.activeProvider)
+        assertEquals("5753281", admob.unityConfig.gameId)
+        assertEquals("Banner_Android", admob.unityConfig.bannerAdUnitId)
+        assertEquals("Rewarded_Android", admob.unityConfig.rewardedAdUnitId)
+        assertEquals(60, admob.rewarded.rewardDurationMinutes)
         assertEquals(AdMobConstants.TEST_APP_ID, admob.banner.appId)
         assertEquals(AdMobConstants.TEST_BANNER_AD_UNIT_ID, admob.banner.adUnitId)
         assertEquals(AdMobConstants.TEST_REWARDED_AD_UNIT_ID, admob.rewarded.adUnitId)
@@ -153,9 +171,9 @@ class AdMobIntegrationTest {
 
         val admob = fakeApiClient(responseJson = body).fetchAppConfig().adMobConfig!!
         assertTrue(admob.isConfigValid)
-        assertEquals(45, admob.rewarded.rewardDurationMinutes)
+        assertEquals(60, admob.rewarded.rewardDurationMinutes)
         AdMobPlacement.entries.forEach { placement ->
-            assertTrue(admob.shouldShowBanner(placement, AdMobRewardState(), nowMillis = 1_000L))
+            assertTrue(admob.shouldShowBanner(placement, AdMobRewardState(), nowMillis = 1_000L, nowElapsedMillis = 500L))
         }
     }
 
@@ -179,7 +197,7 @@ class AdMobIntegrationTest {
     }
 
     @Test
-    fun `production mode uses backend IDs directly and never silently substitutes test IDs`() {
+    fun `production mode uses backend IDs directly, rejects swapped unit IDs, and never substitutes test IDs`() {
         val prodAppId = "ca-app-pub-1122334455667788~9988776655"
         val prodBannerUnit = "ca-app-pub-1122334455667788/1111222233"
         val prodRewardedUnit = "ca-app-pub-1122334455667788/4444555566"
@@ -201,6 +219,21 @@ class AdMobIntegrationTest {
         assertEquals(prodRewardedUnit, validProd.rewarded.adUnitId)
         assertTrue(validProd.banner.hasUsableAdUnit)
         assertTrue(validProd.rewarded.hasUsableAdUnit)
+
+        // Swapped/duplicate banner & rewarded unit IDs must disable both formats safely
+        val duplicateProdDto = json.decodeFromString(
+            AdMobConfigDto.serializer(),
+            canonicalConfigJson(
+                environment = "production",
+                bannerAppId = prodAppId,
+                bannerUnitId = prodBannerUnit,
+                rewardedAppId = prodAppId,
+                rewardedUnitId = prodBannerUnit
+            )
+        )
+        val duplicateProd = AdMobConfigResolver.resolve(duplicateProdDto)
+        assertFalse(duplicateProd.banner.hasUsableAdUnit)
+        assertFalse(duplicateProd.rewarded.hasUsableAdUnit)
 
         // Invalid production IDs must disable format rather than silently substituting test IDs
         val invalidProdDto = json.decodeFromString(
@@ -289,13 +322,11 @@ class AdMobIntegrationTest {
         assertTrue(cfg.shouldShowBanner(AdMobPlacement.SETTINGS, reward))
         assertFalse(cfg.canOfferRewardedAd(reward))
 
-        // Master toggle off disables all 7 banners
         val masterOff = cfg.copy(enabled = false)
         AdMobPlacement.entries.forEach { placement ->
             assertFalse(masterOff.shouldShowBanner(placement, reward))
         }
 
-        // Banner toggle off disables all 7 banners
         val bannerOff = cfg.copy(banner = cfg.banner.copy(enabled = false))
         AdMobPlacement.entries.forEach { placement ->
             assertFalse(bannerOff.shouldShowBanner(placement, reward))
@@ -303,147 +334,129 @@ class AdMobIntegrationTest {
     }
 
     @Test
-    fun `reward callback stores pending reward, deduplicates, starts timer on first injection, hides all 7 banners, and restores on expiry`() {
+    fun `verified reward immediately activates exact 60m exemption, hides all banners, deduplicates, and restores on expiry`() {
         val config = AdMobConfigResolver.resolve(
             json.decodeFromString(AdMobConfigDto.serializer(), canonicalConfigJson(rewardDurationMinutes = 60))
         )
-        val t0 = 1_700_000_000_000L
+        val wall0 = 1_700_000_000_000L
+        val elapsed0 = 100_000L
 
-        // 1. Watching rewarded ad grants pending reward WITHOUT starting the timer
-        val (pending, firstGranted) = AdMobRewardEngine.grantPendingReward(
+        val (active, firstGranted) = AdMobRewardEngine.grantVerifiedReward(
             current = AdMobRewardState(),
-            durationMinutes = 60,
-            grantToken = "token-1"
+            grantToken = "token-1",
+            provider = "admob",
+            nowWallMillis = wall0,
+            nowElapsedMillis = elapsed0
         )
         assertTrue(firstGranted)
-        assertTrue(pending.hasPendingReward)
-        assertEquals(60, pending.pendingRewardDurationMinutes)
-        assertEquals(0L, pending.adFreeExpiresAtMillis)
-        assertFalse(pending.isAdFreeActive(t0))
+        assertTrue(active.isAdFreeActive(wall0, elapsed0))
+        assertEquals(60, active.remainingMinutes(wall0 + 1_000L, elapsed0 + 1_000L))
+        assertEquals(wall0 + 3_600_000L, active.adFreeExpiresAtMillis)
+        assertEquals(elapsed0 + 3_600_000L, active.adFreeExpiresAtElapsedMillis)
+        assertEquals("admob", active.lastRewardProvider)
 
-        // Banners stay visible until the first injection starts the timer
+        // All 7 banner placements hidden during exemption
         AdMobPlacement.entries.forEach { placement ->
-            assertTrue(config.shouldShowBanner(placement, pending, t0))
+            assertFalse(config.shouldShowBanner(placement, active, wall0 + 1_800_000L, elapsed0 + 1_800_000L))
         }
+        assertFalse(config.canOfferRewardedAd(active, wall0 + 1_800_000L, elapsed0 + 1_800_000L))
 
-        // 2. Duplicate callback with same token is ignored
-        val (deduped, secondGranted) = AdMobRewardEngine.grantPendingReward(
-            current = pending,
-            durationMinutes = 120,
-            grantToken = "token-1"
+        // Duplicate token rejected
+        val (deduped, secondGranted) = AdMobRewardEngine.grantVerifiedReward(
+            current = active,
+            grantToken = "token-1",
+            provider = "admob",
+            nowWallMillis = wall0 + 10_000L,
+            nowElapsedMillis = elapsed0 + 10_000L
         )
         assertFalse(secondGranted)
-        assertEquals(60, deduped.pendingRewardDurationMinutes)
+        assertEquals(active.adFreeExpiresAtMillis, deduped.adFreeExpiresAtMillis)
 
-        // 3. First injection after reward starts the 1-hour ad-free countdown
-        val activation = AdMobRewardEngine.consumePendingRewardOnFirstInjection(deduped, nowMillis = t0)
-        assertTrue(activation.timerStarted)
-        assertEquals(60, activation.activatedDurationMinutes)
-        assertFalse(activation.state.hasPendingReward)
-        assertEquals(t0 + 60L * 60_000L, activation.state.adFreeExpiresAtMillis)
-        assertTrue(activation.state.isAdFreeActive(t0 + 1_000L))
-        assertEquals(60, activation.state.remainingMinutes(t0 + 1_000L))
-
-        // 4. All 7 banner placements are hidden while ad-free is active
-        AdMobPlacement.entries.forEach { placement ->
-            assertFalse(config.shouldShowBanner(placement, activation.state, t0 + 30L * 60_000L))
-        }
-        assertFalse(config.canOfferRewardedAd(activation.state, t0 + 30L * 60_000L))
-
-        // 5. After expiry, banners return and user can optionally watch another rewarded ad
-        val afterExpiry = t0 + 60L * 60_000L + 1L
-        val pruned = AdMobRewardEngine.pruneExpired(activation.state, afterExpiry)
-        assertFalse(pruned.isAdFreeActive(afterExpiry))
+        // After expiry, banners return and rewarded ads become eligible again
+        val afterWall = wall0 + 3_600_001L
+        val afterElapsed = elapsed0 + 3_600_001L
+        val pruned = AdMobRewardEngine.reconcileAndPrune(deduped, afterWall, afterElapsed)
+        assertFalse(pruned.isAdFreeActive(afterWall, afterElapsed))
         assertEquals(0L, pruned.adFreeExpiresAtMillis)
         AdMobPlacement.entries.forEach { placement ->
-            assertTrue(config.shouldShowBanner(placement, pruned, afterExpiry))
+            assertTrue(config.shouldShowBanner(placement, pruned, afterWall, afterElapsed))
         }
-        assertTrue(config.canOfferRewardedAd(pruned, afterExpiry))
-
-        // 6. Unlimited injection without watching ads always works cleanly
-        val noRewardCheck = AdMobRewardEngine.consumePendingRewardOnFirstInjection(pruned, afterExpiry)
-        assertFalse(noRewardCheck.timerStarted)
-        assertEquals(0L, noRewardCheck.state.adFreeExpiresAtMillis)
+        assertTrue(config.canOfferRewardedAd(pruned, afterWall, afterElapsed))
     }
 
     @Test
-    fun `DataStore persists cached AdMob config and rewarded ad state across repository instances`() = runTest {
+    fun `DataStore persists cached config and tamper-resistant reward anchors across repository instances`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo1 = PreferencesRepository(context)
-        val rawJson = canonicalConfigJson(rewardDurationMinutes = 75)
+        val rawJson = canonicalConfigJson(rewardDurationMinutes = 60)
         repo1.saveCachedAdMobConfigJson(rawJson)
 
-        val pendingState = AdMobRewardState(
-            pendingRewardDurationMinutes = 75,
-            adFreeExpiresAtMillis = 0L,
-            lastGrantToken = "grant-xyz"
+        val rewardState = AdMobRewardState(
+            pendingRewardDurationMinutes = 0,
+            adFreeExpiresAtMillis = 1_700_003_600_000L,
+            adFreeGrantedAtMillis = 1_700_000_000_000L,
+            adFreeExpiresAtElapsedMillis = 3_700_000L,
+            lastSeenWallMillis = 1_700_000_100_000L,
+            lastSeenElapsedMillis = 200_000L,
+            lastGrantToken = "grant-xyz",
+            redeemedTokens = setOf("grant-abc", "grant-xyz"),
+            lastRewardProvider = "unity"
         )
-        repo1.saveAdMobRewardState(pendingState)
+        repo1.saveAdMobRewardState(rewardState)
 
-        // Simulate app restart with a fresh repository handle
         val repo2 = PreferencesRepository(context)
         val cachedConfig = repo2.loadCachedAdMobConfig()
         assertNotNull(cachedConfig)
         assertEquals(AdMobConfigSource.CACHE, cachedConfig!!.source)
-        assertEquals(75, cachedConfig.rewarded.rewardDurationMinutes)
+        assertEquals(60, cachedConfig.rewarded.rewardDurationMinutes)
 
-        val loadedReward = repo2.loadAdMobRewardState()
-        assertEquals(75, loadedReward.pendingRewardDurationMinutes)
-        assertEquals("grant-xyz", loadedReward.lastGrantToken)
-
-        // Clean up active state persistence check
-        val activeState = AdMobRewardState(
-            pendingRewardDurationMinutes = 0,
-            adFreeExpiresAtMillis = 9_999_999_999_999L,
-            lastGrantToken = "grant-xyz"
-        )
-        repo2.saveAdMobRewardState(activeState)
-        assertEquals(9_999_999_999_999L, repo1.loadAdMobRewardState().adFreeExpiresAtMillis)
+        val loaded = repo2.loadAdMobRewardState()
+        assertEquals(1_700_003_600_000L, loaded.adFreeExpiresAtMillis)
+        assertEquals(1_700_000_000_000L, loaded.adFreeGrantedAtMillis)
+        assertEquals(3_700_000L, loaded.adFreeExpiresAtElapsedMillis)
+        assertEquals(1_700_000_100_000L, loaded.lastSeenWallMillis)
+        assertEquals(200_000L, loaded.lastSeenElapsedMillis)
+        assertEquals("grant-xyz", loaded.lastGrantToken)
+        assertTrue("grant-abc" in loaded.redeemedTokens)
+        assertTrue("grant-xyz" in loaded.redeemedTokens)
+        assertEquals("unity", loaded.lastRewardProvider)
     }
 
     @Test
-    fun `optional rewarded ad card renders idle, pending, and active states accurately`() {
-        val activeNow = 10_000_000L
-        val state = androidx.compose.runtime.mutableStateOf(
+    fun `read-only AdFreeStatusCard renders free-access copy and active countdown accurately`() {
+        val activeWall = 10_000_000L
+        val activeElapsed = 500_000L
+        val state = mutableStateOf(
             RewardedAdUiState(
                 isRewardedEnabled = true,
                 configuredDurationMinutes = 60,
-                nowMillis = activeNow
+                nowMillis = activeWall,
+                nowElapsedMillis = activeElapsed
             )
         )
 
         composeTestRule.setContent {
             BgmInjectTheme {
-                OptionalRewardedAdCard(
-                    uiState = state.value,
-                    onWatchOptionalAd = {}
-                )
+                AdFreeStatusCard(uiState = state.value)
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("optional_rewarded_ad_card").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("watch_optional_rewarded_ad_button").assertIsDisplayed()
-
-        // Pending reward state: timer NOT started yet
-        composeTestRule.runOnUiThread {
-            state.value = state.value.copy(
-                rewardState = AdMobRewardState(pendingRewardDurationMinutes = 60)
-            )
-        }
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("1 hour Ad-Free Ready").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("ad_free_status_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ad-Supported Free Access").assertIsDisplayed()
+        composeTestRule.onNodeWithText(AdMobConstants.MANDATORY_REWARD_MESSAGE).assertIsDisplayed()
         composeTestRule.onNodeWithTag("watch_optional_rewarded_ad_button").assertDoesNotExist()
 
-        // Active ad-free state: shows remaining minutes
         composeTestRule.runOnUiThread {
             state.value = state.value.copy(
                 rewardState = AdMobRewardState(
-                    pendingRewardDurationMinutes = 0,
-                    adFreeExpiresAtMillis = activeNow + 42L * 60_000L
+                    adFreeExpiresAtMillis = activeWall + 42L * 60_000L,
+                    adFreeExpiresAtElapsedMillis = activeElapsed + 42L * 60_000L,
+                    lastSeenWallMillis = activeWall,
+                    lastSeenElapsedMillis = activeElapsed
                 )
             )
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Ad-Free Active • 42m left").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ad-Free Active • 42m 00s").assertIsDisplayed()
     }
 }

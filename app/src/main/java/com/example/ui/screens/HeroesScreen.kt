@@ -60,7 +60,9 @@ fun HeroesScreen(
     initialRoleFilter: HeroRole? = null,
     onHeroClick: (String) -> Unit,
     onRefresh: () -> Unit,
-    bannerSlot: (@Composable () -> Unit)? = null,
+    bannerSlotTop: (@Composable () -> Unit)? = null,
+    bannerSlotMid: (@Composable () -> Unit)? = null,
+    bannerSlotBottom: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -119,7 +121,11 @@ fun HeroesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        if (bannerSlotTop != null) {
+            bannerSlotTop()
+            Spacer(modifier = Modifier.height(10.dp))
+        }
 
         OutlinedTextField(
             value = searchQuery,
@@ -170,52 +176,99 @@ fun HeroesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+        if (bannerSlotMid != null) {
+            bannerSlotMid()
+            Spacer(modifier = Modifier.height(12.dp))
+        }
 
         when (val status = catalogueState.status) {
             CatalogueStatus.Loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = CrimsonAccent)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(bottom = 110.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = CrimsonAccent)
+                    }
+                    bannerSlotBottom?.invoke()
                 }
             }
 
             CatalogueStatus.NotConfigured -> {
-                EmptyStatePanel(
-                    icon = Icons.Rounded.CloudOff,
-                    title = "Catalogue Unavailable",
-                    message = "The hero and skin catalogue is currently offline. Check your connection or try refreshing again.",
-                    actionLabel = "Retry",
-                    onActionClick = onRefresh
-                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(bottom = 110.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    EmptyStatePanel(
+                        icon = Icons.Rounded.CloudOff,
+                        title = "Catalogue Unavailable",
+                        message = "The hero and skin catalogue is currently offline. Check your connection or try refreshing again.",
+                        actionLabel = "Retry",
+                        onActionClick = onRefresh
+                    )
+                    bannerSlotBottom?.invoke()
+                }
             }
 
             is CatalogueStatus.Error -> {
-                EmptyStatePanel(
-                    icon = Icons.Rounded.CloudOff,
-                    title = "Unable to Load Heroes",
-                    message = status.message,
-                    actionLabel = "Retry",
-                    onActionClick = onRefresh
-                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(bottom = 110.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    EmptyStatePanel(
+                        icon = Icons.Rounded.CloudOff,
+                        title = "Unable to Load Heroes",
+                        message = status.message,
+                        actionLabel = "Retry",
+                        onActionClick = onRefresh
+                    )
+                    bannerSlotBottom?.invoke()
+                }
             }
 
             CatalogueStatus.Ready -> {
                 if (filteredHeroes.isEmpty()) {
-                    EmptyStatePanel(
-                        icon = Icons.Rounded.Group,
-                        title = "No Heroes Found",
-                        message = if (searchQuery.isNotBlank() || selectedRole != null) {
-                            "No published heroes match the selected role or search filter."
-                        } else {
-                            "No published heroes are available in the catalogue right now."
-                        }
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(bottom = 110.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        EmptyStatePanel(
+                            icon = Icons.Rounded.Group,
+                            title = "No Heroes Found",
+                            message = if (searchQuery.isNotBlank() || selectedRole != null) {
+                                "No published heroes match the selected role or search filter."
+                            } else {
+                                "No published heroes are available in the catalogue right now."
+                            }
+                        )
+                        bannerSlotBottom?.invoke()
+                    }
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 152.dp),
                         contentPadding = PaddingValues(bottom = 110.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         items(filteredHeroes, key = { it.id }) { hero ->
                             HeroGridCard(
@@ -224,12 +277,12 @@ fun HeroesScreen(
                                 onClick = { onHeroClick(hero.id) }
                             )
                         }
-                        if (bannerSlot != null) {
+                        if (bannerSlotBottom != null) {
                             item(
-                                key = "admob_banner_catalogue",
+                                key = "ad_banner_catalogue_3",
                                 span = { GridItemSpan(maxLineSpan) }
                             ) {
-                                bannerSlot()
+                                bannerSlotBottom()
                             }
                         }
                     }

@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.model.AdMobConfig
 import com.example.core.model.AdMobConfigResolver
 import com.example.core.model.AdMobConfigSource
+import com.example.core.model.AdMobRewardEngine
 import com.example.core.model.AdMobRewardState
 import com.example.core.model.GameTarget
 import com.example.core.model.StorageMode
@@ -43,7 +44,13 @@ class PreferencesRepository(private val context: Context) {
         val ADMOB_CACHED_CONFIG_JSON = stringPreferencesKey("admob_cached_config_json")
         val ADMOB_PENDING_REWARD_MINUTES = intPreferencesKey("admob_pending_reward_minutes")
         val ADMOB_AD_FREE_EXPIRES_AT_MS = longPreferencesKey("admob_ad_free_expires_at_ms")
+        val ADMOB_AD_FREE_GRANTED_AT_MS = longPreferencesKey("admob_ad_free_granted_at_ms")
+        val ADMOB_AD_FREE_EXPIRES_ELAPSED_MS = longPreferencesKey("admob_ad_free_expires_elapsed_ms")
+        val ADMOB_LAST_SEEN_WALL_MS = longPreferencesKey("admob_last_seen_wall_ms")
+        val ADMOB_LAST_SEEN_ELAPSED_MS = longPreferencesKey("admob_last_seen_elapsed_ms")
         val ADMOB_LAST_GRANT_TOKEN = stringPreferencesKey("admob_last_grant_token")
+        val ADMOB_REDEEMED_TOKENS_CSV = stringPreferencesKey("admob_redeemed_tokens_csv")
+        val ADMOB_LAST_REWARD_PROVIDER = stringPreferencesKey("admob_last_reward_provider")
     }
 
     val storageModeFlow: Flow<StorageMode> = context.dataStore.data.map { prefs ->
@@ -70,10 +77,22 @@ class PreferencesRepository(private val context: Context) {
     }
 
     val adMobRewardStateFlow: Flow<AdMobRewardState> = context.dataStore.data.map { prefs ->
+        val tokensCsv = prefs[Keys.ADMOB_REDEEMED_TOKENS_CSV].orEmpty()
+        val tokenSet = tokensCsv.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .takeLast(AdMobRewardEngine.MAX_REDEEMED_TOKENS)
+            .toSet()
         AdMobRewardState(
             pendingRewardDurationMinutes = (prefs[Keys.ADMOB_PENDING_REWARD_MINUTES] ?: 0).coerceAtLeast(0),
             adFreeExpiresAtMillis = (prefs[Keys.ADMOB_AD_FREE_EXPIRES_AT_MS] ?: 0L).coerceAtLeast(0L),
-            lastGrantToken = prefs[Keys.ADMOB_LAST_GRANT_TOKEN]
+            adFreeGrantedAtMillis = (prefs[Keys.ADMOB_AD_FREE_GRANTED_AT_MS] ?: 0L).coerceAtLeast(0L),
+            adFreeExpiresAtElapsedMillis = (prefs[Keys.ADMOB_AD_FREE_EXPIRES_ELAPSED_MS] ?: 0L).coerceAtLeast(0L),
+            lastSeenWallMillis = (prefs[Keys.ADMOB_LAST_SEEN_WALL_MS] ?: 0L).coerceAtLeast(0L),
+            lastSeenElapsedMillis = (prefs[Keys.ADMOB_LAST_SEEN_ELAPSED_MS] ?: 0L).coerceAtLeast(0L),
+            lastGrantToken = prefs[Keys.ADMOB_LAST_GRANT_TOKEN],
+            redeemedTokens = tokenSet,
+            lastRewardProvider = prefs[Keys.ADMOB_LAST_REWARD_PROVIDER]
         )
     }
 
@@ -133,10 +152,27 @@ class PreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.ADMOB_PENDING_REWARD_MINUTES] = state.pendingRewardDurationMinutes.coerceAtLeast(0)
             prefs[Keys.ADMOB_AD_FREE_EXPIRES_AT_MS] = state.adFreeExpiresAtMillis.coerceAtLeast(0L)
+            prefs[Keys.ADMOB_AD_FREE_GRANTED_AT_MS] = state.adFreeGrantedAtMillis.coerceAtLeast(0L)
+            prefs[Keys.ADMOB_AD_FREE_EXPIRES_ELAPSED_MS] = state.adFreeExpiresAtElapsedMillis.coerceAtLeast(0L)
+            prefs[Keys.ADMOB_LAST_SEEN_WALL_MS] = state.lastSeenWallMillis.coerceAtLeast(0L)
+            prefs[Keys.ADMOB_LAST_SEEN_ELAPSED_MS] = state.lastSeenElapsedMillis.coerceAtLeast(0L)
             if (state.lastGrantToken.isNullOrBlank()) {
                 prefs.remove(Keys.ADMOB_LAST_GRANT_TOKEN)
             } else {
                 prefs[Keys.ADMOB_LAST_GRANT_TOKEN] = state.lastGrantToken
+            }
+            val csv = state.redeemedTokens.toList()
+                .takeLast(AdMobRewardEngine.MAX_REDEEMED_TOKENS)
+                .joinToString(",")
+            if (csv.isEmpty()) {
+                prefs.remove(Keys.ADMOB_REDEEMED_TOKENS_CSV)
+            } else {
+                prefs[Keys.ADMOB_REDEEMED_TOKENS_CSV] = csv
+            }
+            if (state.lastRewardProvider.isNullOrBlank()) {
+                prefs.remove(Keys.ADMOB_LAST_REWARD_PROVIDER)
+            } else {
+                prefs[Keys.ADMOB_LAST_REWARD_PROVIDER] = state.lastRewardProvider
             }
         }
     }

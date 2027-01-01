@@ -65,7 +65,9 @@ fun MySkinsScreen(
     onRestoreSkin: (InstalledSkinEntity) -> Unit,
     onOpenHero: (String) -> Unit,
     onBrowseHeroes: () -> Unit,
-    bannerSlot: (@Composable () -> Unit)? = null,
+    bannerSlotTop: (@Composable () -> Unit)? = null,
+    bannerSlotMid: (@Composable () -> Unit)? = null,
+    bannerSlotBottom: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var pendingRestore by remember { mutableStateOf<InstalledSkinEntity?>(null) }
@@ -121,6 +123,12 @@ fun MySkinsScreen(
             }
         }
 
+        if (bannerSlotTop != null) {
+            item(key = "ad_banner_my_skins_1") {
+                bannerSlotTop()
+            }
+        }
+
         // Backup & Active Summary Card
         item {
             GlassCard(accentGlow = installedSkins.isNotEmpty()) {
@@ -165,6 +173,12 @@ fun MySkinsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        if (bannerSlotMid != null) {
+            item(key = "ad_banner_my_skins_2") {
+                bannerSlotMid()
             }
         }
 
@@ -271,9 +285,9 @@ fun MySkinsScreen(
             }
         }
 
-        if (bannerSlot != null) {
-            item(key = "admob_banner_my_skins") {
-                bannerSlot()
+        if (bannerSlotBottom != null) {
+            item(key = "ad_banner_my_skins_3") {
+                bannerSlotBottom()
             }
         }
     }

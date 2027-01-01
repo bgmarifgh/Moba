@@ -18,6 +18,8 @@ import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
 import com.example.core.model.Hero
 import com.example.core.model.InstallProgressState
+import com.example.core.model.AdProviderType
+import com.example.core.model.InjectionAdFlowState
 import com.example.core.model.RewardedAdLoadStatus
 import com.example.core.model.RewardedAdUiState
 import com.example.core.model.SafBackendStatus
@@ -25,8 +27,9 @@ import com.example.core.model.ShizukuStatus
 import com.example.core.model.Skin
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
-import com.example.core.model.AdProviderType
 import com.example.core.model.ThemePreference
+import com.example.core.model.safeElapsedRealtime
+import com.example.data.ads.AdsManager
 import com.example.data.local.BackupFileEntity
 import com.example.data.local.InstallationHistoryEntity
 import com.example.data.local.InstalledSkinEntity
@@ -43,6 +46,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface CatalogueStatus {
     data object Loading : CatalogueStatus
@@ -82,9 +86,9 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     private val preferencesRepository = container.preferencesRepository
     private val storageAccessHelper = container.storageAccessHelper
     private val shizukuManager = container.shizukuManager
-    private val adMobManager = container.adMobManager
-    private val unityAdsManager = container.unityAdsManager
+    val adsManager: AdsManager = container.adsManager
     private var adFreeExpiryTickerJob: Job? = null
+    private val injectionGateInFlight = AtomicBoolean(false)
 
     private val _catalogueState = MutableStateFlow(CatalogueUiState())
     val catalogueState: StateFlow<CatalogueUiState> = _catalogueState.asStateFlow()
@@ -126,21 +130,62 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     private val _nowMillis = MutableStateFlow(System.currentTimeMillis())
     val nowMillis: StateFlow<Long> = _nowMillis.asStateFlow()
 
+    private val _nowElapsedMillis = MutableStateFlow(safeElapsedRealtime())
+    val nowElapsedMillis: StateFlow<Long> = _nowElapsedMillis.asStateFlow()
+
+    private val _injectionAdFlowState = MutableStateFlow<InjectionAdFlowState>(InjectionAdFlowState.Idle)
+    val injectionAdFlowState: StateFlow<InjectionAdFlowState> = _injectionAdFlowState.asStateFlow()
+
+    private data class ClockSnapshot(
+        val wallMillis: Long,
+        val elapsedMillis: Long
+    )
+
+    private data class ProviderAdSnapshot(
+        val adMobStatus: RewardedAdLoadStatus,
+        val unityStatus: RewardedAdLoadStatus,
+        val adMobMessage: String?,
+        val unityMessage: String?
+    )
+
     val rewardedAdUiState: StateFlow<RewardedAdUiState> = combine(
         _adMobConfig,
         _rewardState,
-        adMobManager.loadStatus,
-        adMobManager.statusMessage,
-        _nowMillis
-    ) { config, reward, loadStatus, statusMsg, now ->
+        combine(_nowMillis, _nowElapsedMillis, ::ClockSnapshot),
+        combine(
+            adsManager.adMobManager.loadStatus,
+            adsManager.unityAdsManager.loadStatus,
+            adsManager.adMobManager.statusMessage,
+            adsManager.unityAdsManager.statusMessage,
+            ::ProviderAdSnapshot
+        ),
+        _injectionAdFlowState
+    ) { config, reward, clock, providerSnap, flowState ->
+        val activeStatus = when (config.activeProvider) {
+            AdProviderType.ADMOB -> providerSnap.adMobStatus
+            AdProviderType.UNITY -> providerSnap.unityStatus
+        }
+        val activeMsg = when (config.activeProvider) {
+            AdProviderType.ADMOB -> providerSnap.adMobMessage
+            AdProviderType.UNITY -> providerSnap.unityMessage
+        }
+        val effectiveFlowState = if (
+            flowState is InjectionAdFlowState.Loading && activeStatus == RewardedAdLoadStatus.SHOWING
+        ) {
+            InjectionAdFlowState.Showing
+        } else {
+            flowState
+        }
         RewardedAdUiState(
-            loadStatus = loadStatus,
+            loadStatus = activeStatus,
             rewardState = reward,
-            configuredDurationMinutes = config.rewarded.rewardDurationMinutes
-                .takeIf { it > 0 } ?: AdMobConstants.DEFAULT_REWARD_DURATION_MINUTES,
-            isRewardedEnabled = config.isConfigValid && config.enabled && config.rewarded.hasUsableAdUnit,
-            statusMessage = statusMsg,
-            nowMillis = now
+            configuredDurationMinutes = AdMobConstants.EXEMPTION_DURATION_MINUTES,
+            isRewardedEnabled = config.isRewardedAvailableForActiveProvider(),
+            activeProvider = config.activeProvider,
+            statusMessage = activeMsg,
+            injectionAdFlowState = effectiveFlowState,
+            nowMillis = clock.wallMillis,
+            nowElapsedMillis = clock.elapsedMillis
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RewardedAdUiState())
 
@@ -466,86 +511,134 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun requestInjectionConfirmation(hero: Hero, skin: Skin) {
         refreshRewardClockAndExpiry()
+        if (!injectionGateInFlight.get()) {
+            _injectionAdFlowState.value = InjectionAdFlowState.Idle
+        }
         _pendingConfirmation.value = hero to skin
         preloadRewardedIfEligible()
         refreshGameDestinations()
     }
 
     fun dismissInjectionConfirmation() {
+        if (injectionGateInFlight.get()) return
+        _injectionAdFlowState.value = InjectionAdFlowState.Idle
         _pendingConfirmation.value = null
     }
 
-    fun confirmAndStartInjection() {
+    /**
+     * Single mandatory INJECT gate:
+     * 1. Checks active tamper-resistant 60-minute ad-free exemption.
+     * 2. If active, begins skin injection immediately.
+     * 3. Otherwise loads and shows a rewarded video from the active provider (no silent fallback).
+     * 4. Grants exact 60-minute exemption and starts injection ONCE only after SDK reward verification.
+     * 5. Early close/skip or load failure aborts without injection and exposes Retry.
+     */
+    fun confirmAndStartInjection(activity: Activity?) {
         val pending = _pendingConfirmation.value ?: return
-        _pendingConfirmation.value = null
-        consumePendingRewardOnFirstInjection()
-        _showInstallSheet.value = true
-        installRepository.startInjection(pending.first, pending.second, selectedGameTarget.value)
-    }
+        if (installState.value.isRunning) return
 
-    fun watchOptionalRewardedAd(activity: Activity) {
-        val now = System.currentTimeMillis()
-        _nowMillis.value = now
-        val config = _adMobConfig.value
-        val currentReward = AdMobRewardEngine.pruneExpired(_rewardState.value, now)
-        if (currentReward != _rewardState.value) {
-            _rewardState.value = currentReward
-            viewModelScope.launch { preferencesRepository.saveAdMobRewardState(currentReward) }
-        }
-
-        if (currentReward.hasPendingReward) {
-            _actionMessage.value = "Your ${AdMobRewardEngine.formatDurationLabel(currentReward.pendingRewardDurationMinutes)} ad-free reward is ready and will start on your next injection."
-            return
-        }
-        if (currentReward.isAdFreeActive(now)) {
-            _actionMessage.value = "Ad-free mode is already active (${currentReward.remainingMinutes(now)}m left)."
+        val (nowWall, nowElapsed) = refreshRewardClockAndExpiry()
+        if (_rewardState.value.isAdFreeActive(nowWall, nowElapsed)) {
+            _injectionAdFlowState.value = InjectionAdFlowState.Idle
+            _pendingConfirmation.value = null
+            _showInstallSheet.value = true
+            installRepository.startInjection(pending.first, pending.second, selectedGameTarget.value)
             return
         }
 
-        val durationMinutes = config.rewarded.rewardDurationMinutes
-            .takeIf { it > 0 } ?: AdMobConstants.DEFAULT_REWARD_DURATION_MINUTES
-
-        if (config.activeProvider == AdProviderType.UNITY) {
-            val unityCfg = config.unityConfig
-            if (!unityCfg.enabled || !unityCfg.hasUsableGameId) {
-                _actionMessage.value = "Unity Ads are currently unavailable. You can still inject anytime."
-                return
-            }
-            unityAdsManager.initializeIfNeeded(unityCfg.gameId, unityCfg.testMode)
-            unityAdsManager.loadAndShowRewardedAd(
-                activity = activity,
-                adUnitId = unityCfg.rewardedAdUnitId,
-                onRewardEarned = { grantToken ->
-                    onRewardedAdEarned(durationMinutes, grantToken)
-                },
-                onUnavailable = { message ->
-                    _actionMessage.value = message
-                },
-                onDismissed = { earned ->
-                    if (!earned) {
-                        _actionMessage.value = "Ad closed before completion. You can still inject anytime."
-                    }
-                    preloadRewardedIfEligible()
-                }
+        if (activity == null) {
+            _injectionAdFlowState.value = InjectionAdFlowState.Failed(
+                message = "Unable to display a video advertisement right now. Please try again.",
+                canRetry = true
             )
-        } else {
-            if (!config.isConfigValid || !config.enabled || !config.rewarded.hasUsableAdUnit) {
-                _actionMessage.value = "Optional rewarded ads are currently unavailable. You can still inject anytime."
-                return
+            return
+        }
+
+        val config = _adMobConfig.value
+        if (!config.isConfigValid || !config.enabled || !config.isRewardedAvailableForActiveProvider()) {
+            _injectionAdFlowState.value = InjectionAdFlowState.Failed(
+                message = "Video advertisements are temporarily unavailable. Please retry in a moment.",
+                canRetry = true
+            )
+            return
+        }
+
+        if (!injectionGateInFlight.compareAndSet(false, true)) return
+        _injectionAdFlowState.value = InjectionAdFlowState.Loading
+
+        viewModelScope.launch {
+            val anonymousUserId = runCatching { preferencesRepository.getOrCreateDeviceId() }.getOrNull()
+            val latestPending = _pendingConfirmation.value
+            if (latestPending == null) {
+                injectionGateInFlight.set(false)
+                _injectionAdFlowState.value = InjectionAdFlowState.Idle
+                return@launch
             }
-            adMobManager.loadAndShowRewardedAd(
+
+            adsManager.showMandatoryRewardedForInjection(
                 activity = activity,
-                adUnitId = config.rewarded.adUnitId,
-                onRewardEarned = { grantToken ->
-                    onRewardedAdEarned(durationMinutes, grantToken)
-                },
-                onUnavailable = { message ->
-                    _actionMessage.value = message
-                },
-                onDismissed = { earned ->
-                    if (!earned) {
-                        _actionMessage.value = "Ad closed before completion. You can still inject anytime."
+                config = config,
+                anonymousUserId = anonymousUserId,
+                onVerifiedReward = { grantToken, providerRaw ->
+                    viewModelScope.launch {
+                        val verifiedWall = System.currentTimeMillis()
+                        val verifiedElapsed = safeElapsedRealtime()
+                        _nowMillis.value = verifiedWall
+                        _nowElapsedMillis.value = verifiedElapsed
+
+                        val (updatedState, granted) = AdMobRewardEngine.grantVerifiedReward(
+                            current = _rewardState.value,
+                            grantToken = grantToken,
+                            provider = providerRaw,
+                            nowWallMillis = verifiedWall,
+                            nowElapsedMillis = verifiedElapsed
+                        )
+                        val alreadyActive = updatedState.isAdFreeActive(verifiedWall, verifiedElapsed)
+                        if (!granted && !alreadyActive) {
+                            injectionGateInFlight.set(false)
+                            _injectionAdFlowState.value = InjectionAdFlowState.Failed(
+                                message = "We could not verify this reward. Please retry the advertisement.",
+                                canRetry = true
+                            )
+                            return@launch
+                        }
+
+                        if (updatedState != _rewardState.value) {
+                            _rewardState.value = updatedState
+                            preferencesRepository.saveAdMobRewardState(updatedState)
+                        }
+                        if (granted) {
+                            _actionMessage.value = "Reward verified! 1 hour ad-free unlocked."
+                        }
+                        scheduleAdFreeExpiryTicker()
+
+                        _injectionAdFlowState.value = InjectionAdFlowState.Verified
+                        val targetPending = _pendingConfirmation.value ?: latestPending
+                        _pendingConfirmation.value = null
+                        _showInstallSheet.value = true
+                        installRepository.startInjection(
+                            targetPending.first,
+                            targetPending.second,
+                            selectedGameTarget.value
+                        )
+                        _injectionAdFlowState.value = InjectionAdFlowState.Idle
+                        injectionGateInFlight.set(false)
                     }
+                },
+                onCancelledEarly = { message ->
+                    injectionGateInFlight.set(false)
+                    _injectionAdFlowState.value = InjectionAdFlowState.Failed(
+                        message = message,
+                        canRetry = true
+                    )
+                    preloadRewardedIfEligible()
+                },
+                onFailed = { message ->
+                    injectionGateInFlight.set(false)
+                    _injectionAdFlowState.value = InjectionAdFlowState.Failed(
+                        message = message,
+                        canRetry = true
+                    )
                     preloadRewardedIfEligible()
                 }
             )
@@ -553,27 +646,29 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun shouldShowBanner(placement: AdMobPlacement): Boolean =
-        _adMobConfig.value.shouldShowBanner(placement, _rewardState.value, _nowMillis.value)
+        adsManager.isBannerEligible(
+            placement = placement,
+            config = _adMobConfig.value,
+            rewardState = _rewardState.value,
+            nowWallMillis = _nowMillis.value,
+            nowElapsedMillis = _nowElapsedMillis.value
+        )
 
     private suspend fun hydrateAdMobFromStorage() {
         val cachedConfig = preferencesRepository.loadCachedAdMobConfig()
         if (cachedConfig != null) {
             _adMobConfig.value = cachedConfig
-            if (cachedConfig.enabled) {
-                if (cachedConfig.activeProvider == AdProviderType.UNITY) {
-                    unityAdsManager.initializeIfNeeded(cachedConfig.unityConfig.gameId, cachedConfig.unityConfig.testMode)
-                } else if (cachedConfig.banner.hasUsableAdUnit || cachedConfig.rewarded.hasUsableAdUnit) {
-                    adMobManager.initializeIfNeeded()
-                }
-            }
+            adsManager.applyConfigAndInitialize(cachedConfig)
         }
         val storedReward = preferencesRepository.loadAdMobRewardState()
-        val now = System.currentTimeMillis()
-        _nowMillis.value = now
-        val pruned = AdMobRewardEngine.pruneExpired(storedReward, now)
-        _rewardState.value = pruned
-        if (pruned != storedReward) {
-            preferencesRepository.saveAdMobRewardState(pruned)
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = safeElapsedRealtime()
+        _nowMillis.value = nowWall
+        _nowElapsedMillis.value = nowElapsed
+        val reconciled = AdMobRewardEngine.reconcileAndPrune(storedReward, nowWall, nowElapsed)
+        _rewardState.value = reconciled
+        if (reconciled != storedReward) {
+            preferencesRepository.saveAdMobRewardState(reconciled)
         }
         scheduleAdFreeExpiryTicker()
         preloadRewardedIfEligible()
@@ -593,95 +688,69 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
                 preferencesRepository.saveCachedAdMobConfigJson(rawJson)
             }
         }
-        if (remoteConfig.enabled) {
-            if (remoteConfig.activeProvider == AdProviderType.UNITY) {
-                unityAdsManager.initializeIfNeeded(remoteConfig.unityConfig.gameId, remoteConfig.unityConfig.testMode)
-            } else if (remoteConfig.banner.hasUsableAdUnit || remoteConfig.rewarded.hasUsableAdUnit) {
-                adMobManager.initializeIfNeeded()
-            }
-        }
+        adsManager.applyConfigAndInitialize(remoteConfig)
         preloadRewardedIfEligible()
     }
 
     private fun preloadRewardedIfEligible() {
-        val config = _adMobConfig.value
-        val now = System.currentTimeMillis()
-        val eligible = config.canOfferRewardedAd(_rewardState.value, now)
-        if (config.activeProvider == AdProviderType.UNITY) {
-            val unityCfg = config.unityConfig
-            if (unityCfg.enabled && unityCfg.hasUsableGameId) {
-                unityAdsManager.initializeIfNeeded(unityCfg.gameId, unityCfg.testMode)
-                unityAdsManager.preloadRewardedAd(unityCfg.rewardedAdUnitId, eligible)
-            }
-        } else {
-            adMobManager.preloadRewardedAd(
-                adUnitId = config.rewarded.adUnitId,
-                enabled = eligible
-            )
-        }
-    }
-
-    private fun onRewardedAdEarned(durationMinutes: Int, grantToken: String) {
-        val (updated, granted) = AdMobRewardEngine.grantPendingReward(
-            current = _rewardState.value,
-            durationMinutes = durationMinutes,
-            grantToken = grantToken
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = safeElapsedRealtime()
+        adsManager.preloadRewardedIfEligible(
+            config = _adMobConfig.value,
+            rewardState = _rewardState.value,
+            nowWallMillis = nowWall,
+            nowElapsedMillis = nowElapsed
         )
-        if (!granted) return
-        _rewardState.value = updated
-        viewModelScope.launch {
-            preferencesRepository.saveAdMobRewardState(updated)
-        }
-        val label = AdMobRewardEngine.formatDurationLabel(updated.pendingRewardDurationMinutes)
-        _actionMessage.value = "Ad-free reward earned! Your $label timer starts on your first injection."
     }
 
-    private fun consumePendingRewardOnFirstInjection() {
-        val now = System.currentTimeMillis()
-        _nowMillis.value = now
-        val result = AdMobRewardEngine.consumePendingRewardOnFirstInjection(_rewardState.value, now)
-        if (result.state != _rewardState.value) {
-            _rewardState.value = result.state
+    private fun refreshRewardClockAndExpiry(): Pair<Long, Long> {
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = safeElapsedRealtime()
+        _nowMillis.value = nowWall
+        _nowElapsedMillis.value = nowElapsed
+        val previous = _rewardState.value
+        val wasActive = previous.isAdFreeActive(nowWall, nowElapsed)
+        val reconciled = AdMobRewardEngine.reconcileAndPrune(previous, nowWall, nowElapsed)
+        if (reconciled != previous) {
+            _rewardState.value = reconciled
             viewModelScope.launch {
-                preferencesRepository.saveAdMobRewardState(result.state)
+                preferencesRepository.saveAdMobRewardState(reconciled)
             }
         }
-        if (result.timerStarted) {
-            val label = AdMobRewardEngine.formatDurationLabel(result.activatedDurationMinutes)
-            _actionMessage.value = "$label ad-free mode started."
-            scheduleAdFreeExpiryTicker()
-        }
-    }
-
-    private fun refreshRewardClockAndExpiry() {
-        val now = System.currentTimeMillis()
-        _nowMillis.value = now
-        val pruned = AdMobRewardEngine.pruneExpired(_rewardState.value, now)
-        if (pruned != _rewardState.value) {
-            _rewardState.value = pruned
-            viewModelScope.launch {
-                preferencesRepository.saveAdMobRewardState(pruned)
-            }
+        val isActiveNow = reconciled.isAdFreeActive(nowWall, nowElapsed)
+        if (wasActive && !isActiveNow) {
             preloadRewardedIfEligible()
         }
         scheduleAdFreeExpiryTicker()
+        return nowWall to nowElapsed
     }
 
     private fun scheduleAdFreeExpiryTicker() {
         adFreeExpiryTickerJob?.cancel()
-        val expiresAt = _rewardState.value.adFreeExpiresAtMillis
-        val now = System.currentTimeMillis()
-        if (expiresAt <= now) return
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = safeElapsedRealtime()
+        if (!_rewardState.value.isAdFreeActive(nowWall, nowElapsed)) return
         adFreeExpiryTickerJob = viewModelScope.launch {
             while (true) {
-                val currentNow = System.currentTimeMillis()
-                val remaining = _rewardState.value.remainingMillis(currentNow)
+                val currentWall = System.currentTimeMillis()
+                val currentElapsed = safeElapsedRealtime()
+                _nowMillis.value = currentWall
+                _nowElapsedMillis.value = currentElapsed
+                val remaining = _rewardState.value.remainingMillis(currentWall, currentElapsed)
                 if (remaining <= 0L) {
-                    refreshRewardClockAndExpiry()
+                    val reconciled = AdMobRewardEngine.reconcileAndPrune(
+                        _rewardState.value,
+                        currentWall,
+                        currentElapsed
+                    )
+                    if (reconciled != _rewardState.value) {
+                        _rewardState.value = reconciled
+                        preferencesRepository.saveAdMobRewardState(reconciled)
+                    }
+                    preloadRewardedIfEligible()
                     break
                 }
-                delay(minOf(remaining, 30_000L))
-                _nowMillis.value = System.currentTimeMillis()
+                delay(minOf(remaining, 1_000L))
             }
         }
     }

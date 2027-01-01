@@ -79,7 +79,9 @@ fun HeroDetailScreen(
     onInjectSkin: (Hero, Skin) -> Unit,
     onRestoreSkin: (InstalledSkinEntity) -> Unit,
     onGrantStorageAccess: () -> Unit,
-    bannerSlot: (@Composable () -> Unit)? = null,
+    bannerSlotTop: (@Composable () -> Unit)? = null,
+    bannerSlotMid: (@Composable () -> Unit)? = null,
+    bannerSlotBottom: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     androidx.compose.runtime.LaunchedEffect(hero?.id) {
@@ -102,12 +104,18 @@ fun HeroDetailScreen(
                     tint = TextPureWhite
                 )
             }
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+            bannerSlotTop?.invoke()
+            Spacer(modifier = Modifier.height(16.dp))
             EmptyStatePanel(
                 icon = Icons.Rounded.LayersClear,
                 title = "Hero Unavailable",
                 message = "This hero is no longer published in the catalogue."
             )
+            Spacer(modifier = Modifier.height(16.dp))
+            bannerSlotMid?.invoke()
+            Spacer(modifier = Modifier.height(16.dp))
+            bannerSlotBottom?.invoke()
         }
         return
     }
@@ -212,6 +220,15 @@ fun HeroDetailScreen(
             }
         }
 
+        // Banner placement 1 (below hero splash)
+        if (bannerSlotTop != null) {
+            item(key = "ad_banner_injection_1") {
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    bannerSlotTop()
+                }
+            }
+        }
+
         // Storage permission inline reminder if needed
         if (storageState !is StorageAccessState.Granted) {
             item {
@@ -285,6 +302,15 @@ fun HeroDetailScreen(
             )
         }
 
+        // Banner placement 2 (between header and skin cards)
+        if (bannerSlotMid != null) {
+            item(key = "ad_banner_injection_2") {
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    bannerSlotMid()
+                }
+            }
+        }
+
         if (skins.isEmpty()) {
             item {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -309,10 +335,10 @@ fun HeroDetailScreen(
             }
         }
 
-        if (bannerSlot != null) {
-            item(key = "admob_banner_hero_details") {
+        if (bannerSlotBottom != null) {
+            item(key = "ad_banner_injection_3") {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    bannerSlot()
+                    bannerSlotBottom()
                 }
             }
         }
@@ -475,7 +501,7 @@ private fun SkinGalleryCard(
                 }
 
                 CrimsonPrimaryButton(
-                    text = if (isInstalled) "RE-INJECT" else "INJECT",
+                    text = "INJECT",
                     icon = if (isInstalled) Icons.Rounded.CheckCircle else Icons.Rounded.Bolt,
                     enabled = skin.isAvailableToInstall,
                     onClick = onInject,
