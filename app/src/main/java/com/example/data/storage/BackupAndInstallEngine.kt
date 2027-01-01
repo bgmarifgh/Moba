@@ -1,5 +1,6 @@
 package com.example.data.storage
 
+import com.example.core.model.FileFailureDetail
 import com.example.core.model.GameTarget
 import com.example.core.model.StorageDiagnosticErrorCode
 import com.example.data.local.BackupDao
@@ -21,13 +22,27 @@ import java.security.MessageDigest
 import java.util.UUID
 
 data class InstallExecutionReport(
+    val expectedCount: Int,
     val copiedCount: Int,
+    val verifiedCount: Int,
     val skippedCount: Int,
     val failedCount: Int,
     val totalInstalledBytes: Long,
-    val detectedFolders: Set<String>
+    val detectedFolders: Set<String>,
+    val backedUpCount: Int = 0,
+    val failedFiles: List<FileFailureDetail> = emptyList(),
+    val extractionMs: Long = 0L,
+    val backupMs: Long = 0L,
+    val copyMs: Long = 0L,
+    val verificationMs: Long = 0L
 ) {
-    val fileCount: Int get() = copiedCount
+    val fileCount: Int get() = verifiedCount
+    val isFullyVerified: Boolean
+        get() = expectedCount > 0 &&
+            copiedCount == expectedCount &&
+            verifiedCount == expectedCount &&
+            failedCount == 0 &&
+            failedFiles.isEmpty()
 }
 
 data class RollbackReport(
@@ -37,6 +52,15 @@ data class RollbackReport(
 )
 
 class InsufficientStorageException(message: String) : IOException(message)
+
+class PartialInjectionException(
+    message: String,
+    val expectedCount: Int,
+    val copiedCount: Int,
+    val verifiedCount: Int,
+    val failedFiles: List<FileFailureDetail>,
+    cause: Throwable? = null
+) : IOException(message, cause)
 
 class BackupAndInstallEngine(
     private val backupRootDir: File,
@@ -50,17 +74,120 @@ class BackupAndInstallEngine(
         private const val SAFETY_MARGIN_BYTES = 20L * 1024L * 1024L // 20 MB headroom
     }
 
-    private fun backupStorageFileFor(backupKey: String): File {
+    /**
+     * Preserves original package + directory structure and filename for new backups.
+     * Existing legacy `<sha256>.bak` records remain fully supported via `backup.backupFilePath`.
+     */
+    internal fun backupStorageFileFor(targetPackage: String, relativePath: String): File {
+        val safePkg = targetPackage.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        if (safePkg.isBlank() || safePkg == "." || safePkg == "..") {
+            throw SecurityException("Invalid backup package segment: $targetPackage")
+        }
+        val cleanRel = relativePath.replace('\\', '/').trimStart('/')
+        if (cleanRel.isBlank() || cleanRel.contains('\u0000')) {
+            throw SecurityException("Invalid backup relative path: $relativePath")
+        }
+        val segments = cleanRel.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) {
+            throw SecurityException("Blocked unsafe backup path traversal: $relativePath")
+        }
+        val baseCanonical = backupRootDir.canonicalFile
+        val basePrefix = baseCanonical.path.let {
+            if (it.endsWith(File.separator)) it else it + File.separator
+        }
+        val resolved = File(File(baseCanonical, safePkg), segments.joinToString(File.separator)).canonicalFile
+        if (!resolved.path.startsWith(basePrefix)) {
+            throw SecurityException("Backup destination escapes backup root: $relativePath")
+        }
+        return resolved
+    }
+
+    private fun isBackupRecordValid(backup: BackupFileEntity): Boolean {
+        if (backup.wasNewlyAdded) return true
+        val path = backup.backupFilePath?.takeIf { it.isNotBlank() } ?: return false
+        val file = File(path)
+        if (!file.exists() || !file.isFile || !file.canRead()) return false
+        if (backup.originalSizeBytes >= 0L && file.length() != backup.originalSizeBytes) return false
+        val expectedSha = backup.originalSha256?.trim()?.lowercase()
+        if (!expectedSha.isNullOrBlank() && expectedSha.length == 64) {
+            val actualSha = runCatching { ChecksumVerifier.computeSha256(file) }.getOrNull() ?: return false
+            if (actualSha != expectedSha) return false
+        }
+        return true
+    }
+
+    private fun assertTargetRootMatchesGame(
+        targetStorage: AssetTargetStorage,
+        targetGame: GameTarget,
+        verifiedAssetsPath: String
+    ) {
+        val currentDesc = targetStorage.describeRoot().trim().trimEnd('/')
+        val expectedPath = verifiedAssetsPath.trim().trimEnd('/')
+        if (expectedPath.isNotBlank() && currentDesc.isNotBlank() && currentDesc != expectedPath) {
+            // Allow SAF document IDs vs full display path if the storage isn't reporting another game's package
+            val otherGame = GameTarget.entries.firstOrNull { it != targetGame }
+            if (otherGame != null && currentDesc.contains(otherGame.packageName, ignoreCase = true)) {
+                throw SecurityException(
+                    "Target root mismatch: expected ${targetGame.packageName} but storage resolved to ${otherGame.packageName}."
+                )
+            }
+        }
+        val otherGame = GameTarget.entries.firstOrNull { it != targetGame }
+        if (otherGame != null && currentDesc.contains(otherGame.packageName, ignoreCase = true)) {
+            throw SecurityException(
+                "Target root mismatch: expected ${targetGame.packageName} but got ${currentDesc}."
+            )
+        }
+    }
+
+    private fun verifyCopiedDestinationFile(
+        targetStorage: AssetTargetStorage,
+        relativePath: String,
+        expectedBytes: Long,
+        expectedSha256: String
+    ): String? {
+        if (!targetStorage.exists(relativePath)) {
+            return "Destination file missing after copy."
+        }
+        val actualSize = targetStorage.fileSize(relativePath)
+        if (actualSize < 0L) {
+            return "Unable to verify destination file size (stat returned $actualSize)."
+        }
+        if (actualSize != expectedBytes) {
+            return "Size mismatch (expected $expectedBytes bytes, found $actualSize bytes)."
+        }
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(backupKey.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        return File(backupRootDir, "$digest.bak")
+        var readBytes = 0L
+        val readOk = targetStorage.openInputStream(relativePath)?.use { input ->
+            val buf = ByteArray(IO_BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+                readBytes += read
+            }
+            true
+        } ?: false
+        if (!readOk) {
+            return "Could not read back destination file for verification."
+        }
+        if (readBytes != expectedBytes) {
+            return "Read-back byte count mismatch (expected $expectedBytes, read $readBytes)."
+        }
+        if (expectedSha256.length == 64) {
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (actualSha != expectedSha256.lowercase()) {
+                return "SHA-256 mismatch (expected ${expectedSha256.take(12)}…, got ${actualSha.take(12)}…)."
+            }
+        }
+        return null
     }
 
     /**
      * Streams ZIP contents into an isolated temporary directory, backs up affected originals scoped
-     * to [targetGame], copies every extracted file preserving relative directory structure, verifies
-     * each written file, and always cleans temporary files in `finally`.
+     * to [targetGame] preserving directory structure and filenames, copies every extracted file,
+     * reads back and verifies existence, exact size, and SHA-256 checksum on EVERY file, and
+     * always cleans temporary files in `finally`.
      */
     suspend fun installValidatedPackage(
         zipFile: File,
@@ -77,8 +204,11 @@ class BackupAndInstallEngine(
         autoBackup: Boolean,
         targetGame: GameTarget = GameTarget.MOBA,
         verifiedAssetsPath: String = targetStorage.describeRoot(),
-        onPhaseChange: (backingUp: Boolean, currentFile: Int, totalFiles: Int, detail: String) -> Unit
+        onPhaseChange: (backingUp: Boolean, currentFile: Int, totalFiles: Int, detail: String) -> Unit,
+        onVerifyProgress: ((verified: Int, total: Int, detail: String) -> Unit)? = null
     ): InstallExecutionReport = withContext(Dispatchers.IO) {
+        assertTargetRootMatchesGame(targetStorage, targetGame, verifiedAssetsPath)
+
         if (!targetStorage.hasWriteAccess()) {
             throw IOException("Target game asset directory is not writable or failed verification probe.")
         }
@@ -97,25 +227,39 @@ class BackupAndInstallEngine(
         }
 
         val sessionTempDir = File(tempExtractRootDir, "session_${UUID.randomUUID().toString().take(8)}")
-        val writtenSizes = LinkedHashMap<String, Long>()
+        val writtenAssets = LinkedHashMap<String, ExtractedTempAsset>()
         val installedMappings = mutableListOf<InstalledSkinFileEntity>()
+        val failedFiles = mutableListOf<FileFailureDetail>()
         var copiedCount = 0
+        var verifiedCount = 0
+        var backedUpCount = 0
         var skippedCount = validation.skippedCount
         var failedCount = 0
         var totalWritten = 0L
+        var extractionMs = 0L
+        var backupMs = 0L
+        var copyMs = 0L
+        var verificationMs = 0L
 
         try {
-            // Phase 1: Stream-extract archive cleanly to isolated temp directory
+            // Phase 1: Stream-extract archive cleanly to isolated temp directory with SHA-256 capture
+            val extractStart = System.nanoTime()
             val tempExtraction = ZipPackageValidator.extractToTempDirectory(
                 zipFile = zipFile,
                 validation = validation,
                 tempRootDir = sessionTempDir
             )
+            extractionMs = (System.nanoTime() - extractStart) / 1_000_000L
             skippedCount = maxOf(validation.skippedCount, tempExtraction.skippedCount)
 
             val extractedFiles = tempExtraction.files
             if (extractedFiles.isEmpty()) {
                 throw ZipValidationException("Skin package archive contained zero extractable files.")
+            }
+            if (extractedFiles.size != validation.entries.size) {
+                throw ZipValidationException(
+                    "Archive extraction mismatch: expected ${validation.entries.size} files, extracted ${extractedFiles.size}."
+                )
             }
 
             // Verify target storage space using actual extracted byte size
@@ -129,56 +273,114 @@ class BackupAndInstallEngine(
 
             val totalFiles = extractedFiles.size
 
-            // Phase 2: Deduplicated backup of original files scoped to targetGame.packageName
+            // Phase 2: Verified backup of original files preserving directory structure & filenames
             if (autoBackup) {
+                val backupStart = System.nanoTime()
+                assertTargetRootMatchesGame(targetStorage, targetGame, verifiedAssetsPath)
                 onPhaseChange(true, 0, totalFiles, "Inspecting original files for backup…")
                 for ((index, asset) in extractedFiles.withIndex()) {
                     currentCoroutineContext().ensureActive()
                     val backupKey = BackupFileEntity.buildKey(targetGame.packageName, asset.relativePath)
                     val existingBackup = backupDao.getBackupByKey(backupKey)
                     if (existingBackup != null) {
-                        val stillValid = existingBackup.wasNewlyAdded ||
-                            (existingBackup.backupFilePath != null && File(existingBackup.backupFilePath).exists())
-                        if (stillValid) continue
+                        if (isBackupRecordValid(existingBackup)) {
+                            // Never overwrite an already-valid original backup
+                            backedUpCount++
+                            if (index % 10 == 0 || index == totalFiles - 1) {
+                                onPhaseChange(true, index + 1, totalFiles, "Verified existing backup ${index + 1}/$totalFiles")
+                            }
+                            continue
+                        }
                     }
 
                     val existsInGame = targetStorage.exists(asset.relativePath)
                     if (existsInGame) {
-                        val backupDest = backupStorageFileFor(backupKey)
-                        val digest = MessageDigest.getInstance("SHA-256")
-                        var copiedBytes = 0L
-                        targetStorage.openInputStream(asset.relativePath)?.use { input ->
-                            FileOutputStream(backupDest, false).use { out ->
-                                val buf = ByteArray(IO_BUFFER_SIZE)
-                                while (true) {
-                                    val read = input.read(buf)
-                                    if (read <= 0) break
-                                    out.write(buf, 0, read)
-                                    digest.update(buf, 0, read)
-                                    copiedBytes += read
-                                }
-                                out.fd.sync()
-                            }
-                        } ?: throw IOException("Could not read original file for backup: ${asset.relativePath}")
-
-                        if (!backupDest.exists() || backupDest.length() != copiedBytes) {
-                            throw IOException("Backup confirmation failed for ${asset.relativePath}")
+                        val expectedOrigSize = targetStorage.fileSize(asset.relativePath)
+                        if (expectedOrigSize < 0L) {
+                            throw IOException("Backup failed: cannot determine original file size for ${asset.relativePath}")
+                        }
+                        val backupDest = backupStorageFileFor(targetGame.packageName, asset.relativePath)
+                        val backupParent = backupDest.parentFile
+                            ?: throw IOException("Backup failed: missing backup parent directory for ${asset.relativePath}")
+                        if (!backupParent.exists() && !backupParent.mkdirs()) {
+                            throw IOException("Backup failed: could not create backup directory ${backupParent.path}")
                         }
 
-                        val sha = digest.digest().joinToString("") { "%02x".format(it) }
-                        backupDao.insertIfAbsent(
-                            BackupFileEntity(
-                                backupKey = backupKey,
-                                targetPackage = targetGame.packageName,
-                                relativePath = asset.relativePath,
-                                backupFilePath = backupDest.absolutePath,
-                                originalSizeBytes = copiedBytes,
-                                originalSha256 = sha,
-                                wasNewlyAdded = false,
-                                backedUpAtMillis = System.currentTimeMillis()
+                        // Write to a sibling temp file first so a valid backup is never overwritten by an incomplete write
+                        val tempBackup = File(backupParent, ".${backupDest.name}.${UUID.randomUUID().toString().take(8)}.tmp")
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var copiedBytes = 0L
+                        try {
+                            targetStorage.openInputStream(asset.relativePath)?.use { input ->
+                                FileOutputStream(tempBackup, false).use { out ->
+                                    val buf = ByteArray(IO_BUFFER_SIZE)
+                                    while (true) {
+                                        val read = input.read(buf)
+                                        if (read <= 0) break
+                                        out.write(buf, 0, read)
+                                        digest.update(buf, 0, read)
+                                        copiedBytes += read
+                                    }
+                                    out.flush()
+                                    out.fd.sync()
+                                }
+                            } ?: throw IOException("Could not read original file for backup: ${asset.relativePath}")
+
+                            val capturedSha = digest.digest().joinToString("") { "%02x".format(it) }
+                            if (!tempBackup.exists() || !tempBackup.canRead() || tempBackup.length() != copiedBytes) {
+                                throw IOException("Backup verification failed (size/readability) for ${asset.relativePath}")
+                            }
+                            if (copiedBytes != expectedOrigSize) {
+                                throw IOException(
+                                    "Backup incomplete for ${asset.relativePath} (expected $expectedOrigSize bytes, backed up $copiedBytes bytes)"
+                                )
+                            }
+                            val verifySha = ChecksumVerifier.computeSha256(tempBackup)
+                            if (verifySha != capturedSha) {
+                                throw IOException("Backup checksum verification failed for ${asset.relativePath}")
+                            }
+
+                            // Only promote temp backup once fully verified; never destroy an existing valid backup
+                            if (backupDest.exists() && existingBackup != null && isBackupRecordValid(existingBackup)) {
+                                tempBackup.delete()
+                            } else {
+                                if (backupDest.exists() && !backupDest.delete()) {
+                                    throw IOException("Could not replace invalid backup file for ${asset.relativePath}")
+                                }
+                                if (!tempBackup.renameTo(backupDest)) {
+                                    tempBackup.copyTo(backupDest, overwrite = true)
+                                    tempBackup.delete()
+                                }
+                            }
+
+                            if (!backupDest.exists() || !backupDest.canRead() || backupDest.length() != copiedBytes) {
+                                throw IOException("Final backup confirmation failed for ${asset.relativePath}")
+                            }
+
+                            if (existingBackup != null) {
+                                backupDao.deleteBackupByKey(backupKey)
+                            }
+                            backupDao.insertIfAbsent(
+                                BackupFileEntity(
+                                    backupKey = backupKey,
+                                    targetPackage = targetGame.packageName,
+                                    relativePath = asset.relativePath,
+                                    backupFilePath = backupDest.absolutePath,
+                                    originalSizeBytes = copiedBytes,
+                                    originalSha256 = capturedSha,
+                                    wasNewlyAdded = false,
+                                    backedUpAtMillis = System.currentTimeMillis()
+                                )
                             )
-                        )
+                            backedUpCount++
+                        } catch (t: Throwable) {
+                            runCatching { if (tempBackup.exists()) tempBackup.delete() }
+                            throw t
+                        }
                     } else {
+                        if (existingBackup != null) {
+                            backupDao.deleteBackupByKey(backupKey)
+                        }
                         backupDao.insertIfAbsent(
                             BackupFileEntity(
                                 backupKey = backupKey,
@@ -191,18 +393,29 @@ class BackupAndInstallEngine(
                                 backedUpAtMillis = System.currentTimeMillis()
                             )
                         )
+                        backedUpCount++
                     }
 
                     if (index % 10 == 0 || index == totalFiles - 1) {
                         onPhaseChange(true, index + 1, totalFiles, "Backed up & verified ${index + 1}/$totalFiles files")
                     }
                 }
+                backupMs = (System.nanoTime() - backupStart) / 1_000_000L
             }
 
             // Phase 3: Copy every extracted file preserving relative paths into targetStorage
             try {
+                val copyStart = System.nanoTime()
+                assertTargetRootMatchesGame(targetStorage, targetGame, verifiedAssetsPath)
                 for (asset in extractedFiles) {
                     currentCoroutineContext().ensureActive()
+                    if (!asset.tempFile.exists() || !asset.tempFile.canRead() || asset.tempFile.length() != asset.sizeBytes) {
+                        val reason = "Extracted temp file missing or corrupted before copy."
+                        failedFiles.add(FileFailureDetail(asset.relativePath, reason))
+                        failedCount++
+                        throw IOException("$reason (${asset.relativePath})")
+                    }
+
                     var fileBytes = 0L
                     try {
                         FileInputStream(asset.tempFile).buffered(IO_BUFFER_SIZE).use { input ->
@@ -218,16 +431,19 @@ class BackupAndInstallEngine(
                             }
                         }
                     } catch (copyErr: Throwable) {
+                        failedFiles.add(FileFailureDetail(asset.relativePath, copyErr.message ?: "Write failed"))
                         failedCount++
                         throw copyErr
                     }
 
                     if (fileBytes != asset.sizeBytes) {
+                        val reason = "Copy size mismatch (expected ${asset.sizeBytes}, wrote $fileBytes)"
+                        failedFiles.add(FileFailureDetail(asset.relativePath, reason))
                         failedCount++
-                        throw IOException("Copy size mismatch for ${asset.relativePath} (expected ${asset.sizeBytes}, wrote $fileBytes)")
+                        throw IOException("$reason for ${asset.relativePath}")
                     }
 
-                    writtenSizes[asset.relativePath] = fileBytes
+                    writtenAssets[asset.relativePath] = asset
                     installedMappings.add(
                         InstalledSkinFileEntity(
                             skinId = skinId,
@@ -242,27 +458,63 @@ class BackupAndInstallEngine(
                         false,
                         copiedCount,
                         totalFiles,
-                        "Injecting ${asset.relativePath} ($copiedCount/$totalFiles)"
+                        "Copying ${asset.relativePath} ($copiedCount/$totalFiles)"
                     )
                 }
+                copyMs = (System.nanoTime() - copyStart) / 1_000_000L
 
-                // Phase 4: Verify every copied file exists and matches expected byte length
-                for ((relPath, expectedBytes) in writtenSizes) {
+                // Phase 4: Read-back verification of EVERY copied file (existence, exact size, SHA-256)
+                val verifyStart = System.nanoTime()
+                assertTargetRootMatchesGame(targetStorage, targetGame, verifiedAssetsPath)
+                onVerifyProgress?.invoke(0, totalFiles, "Verifying $totalFiles injected files…")
+                for ((index, asset) in extractedFiles.withIndex()) {
                     currentCoroutineContext().ensureActive()
-                    if (!targetStorage.exists(relPath)) {
-                        failedCount++
-                        throw IOException("Verification failed: target file missing ($relPath)")
+                    val expectedSha = asset.sha256.ifBlank {
+                        runCatching { ChecksumVerifier.computeSha256(asset.tempFile) }.getOrDefault("")
                     }
-                    val actualSize = targetStorage.fileSize(relPath)
-                    if (actualSize >= 0L && actualSize != expectedBytes) {
+                    val failureReason = try {
+                        verifyCopiedDestinationFile(
+                            targetStorage = targetStorage,
+                            relativePath = asset.relativePath,
+                            expectedBytes = asset.sizeBytes,
+                            expectedSha256 = expectedSha
+                        )
+                    } catch (e: ShizukuDisconnectedException) {
+                        failedFiles.add(FileFailureDetail(asset.relativePath, e.message ?: "Shizuku disconnected during verification"))
                         failedCount++
-                        throw IOException("Verification failed: size mismatch for $relPath (expected $expectedBytes, got $actualSize)")
+                        throw e
+                    } catch (t: Throwable) {
+                        t.message ?: "Verification threw unexpected error"
                     }
+
+                    if (failureReason != null) {
+                        failedFiles.add(FileFailureDetail(asset.relativePath, failureReason))
+                        failedCount++
+                    } else {
+                        verifiedCount++
+                    }
+                    onVerifyProgress?.invoke(
+                        index + 1,
+                        totalFiles,
+                        "Verified $verifiedCount/$totalFiles files"
+                    )
+                }
+                verificationMs = (System.nanoTime() - verifyStart) / 1_000_000L
+
+                if (verifiedCount != totalFiles || failedCount > 0 || failedFiles.isNotEmpty()) {
+                    val sample = failedFiles.take(3).joinToString("; ") { "${it.relativePath}: ${it.reason}" }
+                    throw PartialInjectionException(
+                        message = "Verification incomplete: $verifiedCount/$totalFiles verified, ${failedFiles.size} failed. $sample",
+                        expectedCount = totalFiles,
+                        copiedCount = copiedCount,
+                        verifiedCount = verifiedCount,
+                        failedFiles = failedFiles.toList()
+                    )
                 }
             } catch (t: Throwable) {
-                val rollback = rollbackFiles(writtenSizes.keys.toList(), targetGame.packageName, targetStorage)
+                val rollback = rollbackFiles(writtenAssets.keys.toList(), targetGame.packageName, targetStorage)
                 if (t is CancellationException) throw t
-                val countsSummary = "(copied=$copiedCount, skipped=$skippedCount, failed=$failedCount)"
+                val countsSummary = "(verified=$verifiedCount/${extractedFiles.size}, copied=$copiedCount, skipped=$skippedCount, failed=$failedCount)"
                 if (rollback.connectionLost) {
                     val baseReason = t.message ?: "Storage connection lost during injection."
                     val hint = "$baseReason $countsSummary. Writes stopped; reconnect Shizuku and restore originals in Settings."
@@ -285,11 +537,20 @@ class BackupAndInstallEngine(
                         cause = t
                     )
                 }
+                if (t is PartialInjectionException) {
+                    throw t
+                }
                 throw t
             }
 
-            if (copiedCount == 0 || failedCount > 0) {
-                throw IOException("Injection incomplete (copied=$copiedCount, skipped=$skippedCount, failed=$failedCount).")
+            if (verifiedCount == 0 || verifiedCount != extractedFiles.size || failedCount > 0) {
+                throw PartialInjectionException(
+                    message = "Injection incomplete (verified=$verifiedCount/${extractedFiles.size}, copied=$copiedCount, skipped=$skippedCount, failed=$failedCount).",
+                    expectedCount = extractedFiles.size,
+                    copiedCount = copiedCount,
+                    verifiedCount = verifiedCount,
+                    failedFiles = failedFiles.toList()
+                )
             }
 
             backupDao.upsertSkinFiles(installedMappings)
@@ -307,18 +568,26 @@ class BackupAndInstallEngine(
                     packageVersion = packageVersion,
                     installedAtMillis = System.currentTimeMillis(),
                     status = "ACTIVE",
-                    fileCount = copiedCount,
+                    fileCount = verifiedCount,
                     totalInstalledBytes = totalWritten,
                     includedFolders = validation.detectedFolders.sorted().joinToString(",")
                 )
             )
 
             InstallExecutionReport(
+                expectedCount = extractedFiles.size,
                 copiedCount = copiedCount,
+                verifiedCount = verifiedCount,
                 skippedCount = skippedCount,
                 failedCount = failedCount,
                 totalInstalledBytes = totalWritten,
-                detectedFolders = validation.detectedFolders
+                detectedFolders = validation.detectedFolders,
+                backedUpCount = backedUpCount,
+                failedFiles = emptyList(),
+                extractionMs = extractionMs,
+                backupMs = backupMs,
+                copyMs = copyMs,
+                verificationMs = verificationMs
             )
         } finally {
             runCatching {
@@ -344,7 +613,11 @@ class BackupAndInstallEngine(
                 continue
             }
             try {
-                val backup = backupDao.getBackupByPath(relPath, targetPackage) ?: continue
+                val backup = backupDao.getBackupByPath(relPath, targetPackage)
+                if (backup == null) {
+                    failedPaths.add(relPath)
+                    continue
+                }
                 restoreSingleFile(backup, targetStorage)
                 restoredCount++
             } catch (_: ShizukuDisconnectedException) {
@@ -369,17 +642,52 @@ class BackupAndInstallEngine(
             if (!targetStorage.deleteFile(backup.relativePath)) {
                 throw IOException("Could not delete added asset during restore: ${backup.relativePath}")
             }
-        } else {
-            val backupPath = backup.backupFilePath ?: return
-            val backupFile = File(backupPath)
-            if (!backupFile.exists()) {
-                throw IOException("Backup archive missing for ${backup.relativePath}")
+            if (targetStorage.exists(backup.relativePath)) {
+                throw IOException("Added asset still exists after restore delete: ${backup.relativePath}")
             }
+        } else {
+            val backupPath = backup.backupFilePath?.takeIf { it.isNotBlank() }
+                ?: throw IOException("Backup file path missing in database for ${backup.relativePath}")
+            val backupFile = File(backupPath)
+            if (!backupFile.exists() || !backupFile.isFile || !backupFile.canRead()) {
+                throw IOException("Backup archive missing or unreadable for ${backup.relativePath}")
+            }
+            val expectedSize = if (backup.originalSizeBytes >= 0L) backup.originalSizeBytes else backupFile.length()
+            if (backupFile.length() != expectedSize) {
+                throw IOException(
+                    "Backup file size mismatch for ${backup.relativePath} (expected $expectedSize, found ${backupFile.length()})"
+                )
+            }
+            val expectedSha = backup.originalSha256?.trim()?.lowercase().orEmpty()
+            if (expectedSha.length == 64 && ChecksumVerifier.computeSha256(backupFile) != expectedSha) {
+                throw IOException("Backup archive failed SHA-256 verification for ${backup.relativePath}")
+            }
+
+            var writtenBytes = 0L
             FileInputStream(backupFile).buffered(IO_BUFFER_SIZE).use { input ->
                 targetStorage.openOutputStream(backup.relativePath).use { out ->
-                    input.copyTo(out, IO_BUFFER_SIZE)
+                    val buf = ByteArray(IO_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        writtenBytes += read
+                    }
                     out.flush()
                 }
+            }
+            if (writtenBytes != expectedSize) {
+                throw IOException("Restore write size mismatch for ${backup.relativePath} (expected $expectedSize, wrote $writtenBytes)")
+            }
+
+            val verifyError = verifyCopiedDestinationFile(
+                targetStorage = targetStorage,
+                relativePath = backup.relativePath,
+                expectedBytes = expectedSize,
+                expectedSha256 = expectedSha
+            )
+            if (verifyError != null) {
+                throw IOException("Restore verification failed for ${backup.relativePath}: $verifyError")
             }
         }
     }

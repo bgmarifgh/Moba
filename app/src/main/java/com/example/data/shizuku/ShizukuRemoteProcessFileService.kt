@@ -318,30 +318,58 @@ class ShizukuRemoteProcessFileService(
         val pending = pendingTransfers.remove(transferId)
             ?: throw IllegalStateException("Unknown or already completed transfer: $transferId")
         val proc = pending.process
+        val errBuffer = StringBuilder()
+        val errThread = Thread({
+            runCatching {
+                proc.openStderrStream().bufferedReader().use { reader ->
+                    val chunk = CharArray(1024)
+                    while (true) {
+                        val read = reader.read(chunk)
+                        if (read <= 0) break
+                        synchronized(errBuffer) {
+                            if (errBuffer.length < 4096) {
+                                errBuffer.append(chunk, 0, minOf(read, 4096 - errBuffer.length))
+                            }
+                        }
+                    }
+                }
+            }
+        }, "shizuku-transfer-stderr").apply {
+            isDaemon = true
+            start()
+        }
+
         if (pending.isWrite) {
             proc.flushStagedWriteIfNeeded()
         }
-        val finished = runCatching {
+        val finished = try {
             proc.waitForTimeout(TRANSFER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        }.getOrElse {
-            proc.waitFor() == 0 || true
+        } catch (timeoutErr: Throwable) {
+            try {
+                proc.waitFor()
+                true
+            } catch (waitErr: Throwable) {
+                runCatching { proc.destroy() }
+                throw IllegalStateException(
+                    "Shizuku file transfer failed waiting for completion on ${pending.absPath}: ${waitErr.message ?: timeoutErr.message}",
+                    waitErr
+                )
+            }
         }
         if (!finished) {
             runCatching { proc.destroy() }
+            runCatching { errThread.join(500) }
             throw IllegalStateException("Shizuku file transfer timed out for ${pending.absPath}.")
         }
+        runCatching { errThread.join(1000) }
         val exitCode = runCatching { proc.exitValue() }.getOrElse { proc.waitFor() }
-        val errText = runCatching {
-            proc.openStderrStream().bufferedReader().use {
-                it.readText().trim()
-            }
-        }.getOrDefault("")
+        val errText = synchronized(errBuffer) { errBuffer.toString().trim() }
         if (exitCode != 0) {
             throw IllegalStateException(
                 errText.ifBlank { "Shizuku remote file transfer failed (exit=$exitCode)." }
             )
         }
-        return if (pending.isWrite) queryFileSizeAbs(pending.absPath).coerceAtLeast(0L) else 0L
+        return if (pending.isWrite) queryFileSizeAbs(pending.absPath) else 0L
     }
 
     override fun deleteFile(relativePath: String): Boolean {

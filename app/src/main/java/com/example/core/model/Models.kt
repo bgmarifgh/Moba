@@ -445,6 +445,26 @@ enum class InstallPhase {
     CANCELLED
 }
 
+data class FileFailureDetail(
+    val relativePath: String,
+    val reason: String
+)
+
+data class InstallPhaseTimings(
+    val storageVerifyMs: Long = 0L,
+    val downloadMs: Long = 0L,
+    val checksumMs: Long = 0L,
+    val zipValidationMs: Long = 0L,
+    val extractionMs: Long = 0L,
+    val backupMs: Long = 0L,
+    val copyMs: Long = 0L,
+    val verificationMs: Long = 0L,
+    val totalMs: Long = 0L
+) {
+    fun toCompactSummary(): String =
+        "Total ${totalMs}ms (verify ${storageVerifyMs}ms, dl ${downloadMs}ms, zip ${zipValidationMs + extractionMs}ms, backup ${backupMs}ms, copy ${copyMs}ms, check ${verificationMs}ms)"
+}
+
 data class InstallProgressState(
     val skinId: String = "",
     val skinName: String = "",
@@ -458,9 +478,13 @@ data class InstallProgressState(
     val totalBytes: Long = 0L,
     val currentFileIndex: Int = 0,
     val totalFiles: Int = 0,
+    val expectedTotalFiles: Int = 0,
     val copiedCount: Int = 0,
+    val verifiedCount: Int = 0,
     val skippedCount: Int = 0,
     val failedCount: Int = 0,
+    val failedFiles: List<FileFailureDetail> = emptyList(),
+    val phaseTimings: InstallPhaseTimings? = null,
     val statusDetail: String = "",
     val errorMessage: String? = null,
     val failureDiagnostics: InstallFailureDiagnostics? = null,

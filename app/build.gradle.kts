@@ -9,6 +9,44 @@ plugins {
   // alias(libs.plugins.google.services)
 }
 
+val rawVersionCodeInput: String? =
+    providers.gradleProperty("APP_VERSION_CODE")
+        .orElse(providers.environmentVariable("APP_VERSION_CODE"))
+        .orNull
+val rawVersionNameInput: String? =
+    providers.gradleProperty("APP_VERSION_NAME")
+        .orElse(providers.environmentVariable("APP_VERSION_NAME"))
+        .orNull
+
+fun parseValidatedVersionCode(raw: String): Int {
+  val trimmed = raw.trim()
+  if (!Regex("^[1-9][0-9]*$").matches(trimmed)) {
+    throw GradleException(
+        "Invalid APP_VERSION_CODE '$raw'. versionCode must be a positive integer (e.g. 2, 3, 10) with no decimals, signs, or leading zeros."
+    )
+  }
+  return trimmed.toIntOrNull()
+      ?: throw GradleException(
+          "Invalid APP_VERSION_CODE '$raw'. versionCode must fit in Android's 32-bit signed integer range (1..2147483647)."
+      )
+}
+
+fun parseValidatedVersionName(raw: String): String {
+  val trimmed = raw.trim()
+  if (trimmed.isEmpty()) {
+    throw GradleException("Invalid APP_VERSION_NAME. versionName must not be empty.")
+  }
+  if (trimmed.contains('\r') || trimmed.contains('\n') || !Regex("^[0-9A-Za-z][0-9A-Za-z._+-]*$").matches(trimmed)) {
+    throw GradleException(
+        "Invalid APP_VERSION_NAME '$raw'. Use letters, digits, dots, underscores, hyphens, or plus signs (e.g. 1.3 or 1.3.0)."
+    )
+  }
+  return trimmed
+}
+
+val resolvedVersionCode: Int? = rawVersionCodeInput?.let { parseValidatedVersionCode(it) }
+val resolvedVersionName: String? = rawVersionNameInput?.let { parseValidatedVersionName(it) }
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -17,8 +55,10 @@ android {
     applicationId = "com.bgm.inject"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    // Debug/local IDE builds use 1 / "1.0". Release tasks enforce explicit APP_VERSION_CODE &
+    // APP_VERSION_NAME via verifyReleaseVersionConfig and never silently fall back to these values.
+    versionCode = resolvedVersionCode ?: 1
+    versionName = resolvedVersionName ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -211,6 +251,39 @@ val verifyReleaseSigningConfig = tasks.register("verifyReleaseSigningConfig") {
   }
 }
 
+// Fail release builds immediately if manual version inputs (APP_VERSION_CODE, APP_VERSION_NAME)
+// are missing or invalid. Debug builds stay independent for local/CI debug compilation.
+val verifyReleaseVersionConfig = tasks.register("verifyReleaseVersionConfig") {
+  group = "verification"
+  description = "Validates that APP_VERSION_CODE and APP_VERSION_NAME are explicitly provided for release builds."
+
+  val codeProvider = providers.gradleProperty("APP_VERSION_CODE")
+      .orElse(providers.environmentVariable("APP_VERSION_CODE"))
+  val nameProvider = providers.gradleProperty("APP_VERSION_NAME")
+      .orElse(providers.environmentVariable("APP_VERSION_NAME"))
+
+  doLast {
+    val rawCode = codeProvider.orNull
+    val rawName = nameProvider.orNull
+    val missing = mutableListOf<String>()
+    if (rawCode.isNullOrBlank()) missing.add("APP_VERSION_CODE")
+    if (rawName.isNullOrBlank()) missing.add("APP_VERSION_NAME")
+
+    if (missing.isNotEmpty()) {
+      throw GradleException(
+          "Release version input(s) missing: ${missing.joinToString(", ")}. " +
+              "Pass -PAPP_VERSION_CODE=<positive integer> -PAPP_VERSION_NAME=<version name> " +
+              "(or run the GitHub Actions release workflow with manual version inputs). " +
+              "Release builds never silently fall back to hardcoded versions."
+      )
+    }
+
+    val verifiedCode = parseValidatedVersionCode(rawCode!!)
+    val verifiedName = parseValidatedVersionName(rawName!!)
+    logger.lifecycle("[bgminject] Release version verified: versionCode=$verifiedCode, versionName=$verifiedName")
+  }
+}
+
 tasks.configureEach {
   if (
     name == "validateSigningRelease" ||
@@ -219,6 +292,16 @@ tasks.configureEach {
       name == "assembleRelease"
   ) {
     dependsOn(verifyReleaseSigningConfig)
+  }
+  if (
+    name == "preReleaseBuild" ||
+      name == "generateReleaseBuildConfig" ||
+      name == "processReleaseMainManifest" ||
+      name == "packageRelease" ||
+      name == "bundleRelease" ||
+      name == "assembleRelease"
+  ) {
+    dependsOn(verifyReleaseVersionConfig)
   }
 }
 

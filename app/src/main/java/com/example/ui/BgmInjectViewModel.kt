@@ -271,6 +271,7 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }.collect { key ->
                 if (key == lastKey) return@collect
+                if (installRepository.isOperationActive()) return@collect
                 val shouldRefreshDestinations = lastKey == null ||
                     lastKey?.userServiceConnected != key.userServiceConnected ||
                     lastKey?.mode != key.mode ||
@@ -388,6 +389,11 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshStorageAndMetrics() {
         viewModelScope.launch {
+            if (installRepository.isOperationActive()) {
+                _cacheSizeBytes.value = installRepository.getCacheSizeBytes()
+                _backupSizeBytes.value = installRepository.getBackupSizeBytes()
+                return@launch
+            }
             val target = selectedGameTarget.value
             _storageState.value = installRepository.resolveStorageState(target)
             _safStatus.value = installRepository.evaluateSafBackend(target)
@@ -399,6 +405,7 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshBackendsOnResume() {
         viewModelScope.launch {
+            if (installRepository.isOperationActive()) return@launch
             shizukuManager.refreshStatusAndAutoBindIfReady()
             refreshStorageAndMetrics()
         }
@@ -412,6 +419,10 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectGameTarget(target: GameTarget) {
         viewModelScope.launch {
+            if (installRepository.isOperationActive()) {
+                _actionMessage.value = "Cannot switch target game while an injection or restore is running."
+                return@launch
+            }
             preferencesRepository.setSelectedGameTarget(target)
             shizukuManager.setSelectedTargetGame(target)
             if (shizukuManager.isServiceConnected()) {
@@ -427,6 +438,7 @@ class BgmInjectViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshGameDestinations() {
         viewModelScope.launch {
+            if (installRepository.isOperationActive()) return@launch
             if (shizukuManager.isServiceConnected()) {
                 withContext(Dispatchers.IO) {
                     shizukuManager.refreshAccessProbe(selectedGameTarget.value)

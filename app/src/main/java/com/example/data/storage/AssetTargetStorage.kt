@@ -117,7 +117,7 @@ class DirectoryAssetTargetStorage(private val rootDir: File) : AssetTargetStorag
         val statFsBytes = runCatching {
             StatFs(canonicalRoot.path).availableBytes
         }.getOrNull()
-        if (statFsBytes != null && statFsBytes >= 0L) return statFsBytes
+        if (statFsBytes != null && statFsBytes > 0L) return statFsBytes
         return runCatching {
             if (canonicalRoot.exists()) canonicalRoot.usableSpace else -1L
         }.getOrDefault(-1L)
@@ -151,6 +151,13 @@ class SafAssetTargetStorage(
         val lower = treeRootId.lowercase()
 
         val resolvedId = if (targetGame == GameTarget.MOBA) {
+            if (lower.contains(GameTarget.MOBILE.packageName)) {
+                throw ClassifiedStorageException(
+                    StorageDiagnosticErrorCode.GAME_DIRECTORY_MISSING,
+                    "Granted folder belongs to ${GameTarget.MOBILE.displayName}, not ${targetGame.displayName}.",
+                    "Folder Access Target Verification"
+                )
+            }
             val extraSegments = when {
                 lower.endsWith("/dragon2017/assets") || lower.endsWith(":dragon2017/assets") -> emptyList()
                 lower.endsWith("/assets") -> emptyList()
@@ -308,9 +315,12 @@ class SafAssetTargetStorage(
 
     override fun fileSize(relativePath: String): Long {
         val child = findFileChild(relativePath) ?: return -1L
-        if (child.size >= 0L) return child.size
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
-        return resolver.openAssetFileDescriptor(docUri, "r")?.use { it.length } ?: -1L
+        val fdLength = runCatching {
+            resolver.openAssetFileDescriptor(docUri, "r")?.use { it.length } ?: -1L
+        }.getOrDefault(-1L)
+        if (fdLength >= 0L) return fdLength
+        return if (child.size >= 0L) child.size else -1L
     }
 
     override fun openInputStream(relativePath: String): InputStream? {

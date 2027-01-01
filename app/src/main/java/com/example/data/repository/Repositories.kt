@@ -27,12 +27,15 @@ import com.example.data.remote.CatalogueApiService
 import com.example.data.remote.InstallationHistoryInsertDto
 import com.example.data.remote.NeonApiClient
 import com.example.data.remote.PaginatedResult
+import android.util.Log
+import com.example.core.model.InstallPhaseTimings
 import com.example.data.storage.BackupAndInstallEngine
 import com.example.data.storage.ChecksumMismatchException
 import com.example.data.storage.ChecksumVerifier
 import com.example.data.storage.GameRunningException
 import com.example.data.storage.InstallFailureClassifier
 import com.example.data.storage.PackageDownloader
+import com.example.data.storage.PartialInjectionException
 import com.example.data.storage.StorageAccessHelper
 import com.example.data.storage.ZipPackageValidator
 import kotlinx.coroutines.CancellationException
@@ -110,22 +113,43 @@ class SkinInstallationRepository(
     val backupsFlow: Flow<List<BackupFileEntity>> = backupDao.observeAllBackups()
     val historyFlow: Flow<List<InstallationHistoryEntity>> = historyDao.observeAll()
 
+    fun isOperationActive(): Boolean = installMutex.isLocked
+
     fun startInjection(hero: Hero, skin: Skin, explicitTarget: GameTarget? = null) {
         if (!installMutex.tryLock()) {
             return
         }
         lastAttemptedSkin = hero to skin
+        val initialVersion = skin.activePackage?.version ?: "unknown"
+        val initialTarget = explicitTarget ?: GameTarget.MOBA
+
+        // Reset immediately on caller thread so stale COMPLETED state from an earlier run can never flash.
+        _installState.value = InstallProgressState(
+            skinId = skin.id,
+            skinName = skin.name,
+            heroName = hero.name,
+            packageVersion = initialVersion,
+            targetGame = initialTarget,
+            targetAssetsPath = initialTarget.fixedAssetsPath ?: initialTarget.packageName,
+            phase = InstallPhase.VERIFYING_PACKAGE,
+            statusDetail = "Preparing injection…"
+        )
 
         activeJob = scope.launch {
+            val overallStartNs = System.nanoTime()
             val targetGame = explicitTarget ?: preferencesRepository.selectedGameTargetFlow.first()
             lastAttemptedTarget = targetGame
-            var currentVersion = skin.activePackage?.version ?: "unknown"
+            var currentVersion = initialVersion
             val pkg = skin.activePackage
             var currentPhase = InstallPhase.VERIFYING_PACKAGE
             var lockedBackend: StorageMode? = null
             var verifiedAssetsPath: String = targetGame.fixedAssetsPath ?: targetGame.packageName
             var downloadedZipFile: File? = null
             var gameFilesTouched = false
+            var storageVerifyMs = 0L
+            var downloadMs = 0L
+            var checksumMs = 0L
+            var zipValidationMs = 0L
 
             try {
                 // 1. Verify published, compatible package & lock destination game + storage backend
@@ -149,6 +173,7 @@ class SkinInstallationRepository(
                     downloadedZipFile = cachedCandidate
                 }
 
+                val storageVerifyStartNs = System.nanoTime()
                 val preferredMode = preferencesRepository.storageModeFlow.first()
                 val persistedUri = preferencesRepository.safTreeUriFlow.first()
                 val resolvedTarget = storageAccessHelper.requireTargetStorageLocked(
@@ -156,6 +181,7 @@ class SkinInstallationRepository(
                     persistedUriString = persistedUri,
                     target = targetGame
                 )
+                storageVerifyMs = (System.nanoTime() - storageVerifyStartNs) / 1_000_000L
                 lockedBackend = resolvedTarget.concreteMode
                 verifiedAssetsPath = resolvedTarget.verifiedDestinationPath
 
@@ -194,6 +220,7 @@ class SkinInstallationRepository(
                     statusDetail = "Downloading package v${pkg.version}…"
                 )
                 AnalyticsManager.trackSkinDownloadStarted(skin.id, pkg.version)
+                val dlStartNs = System.nanoTime()
                 val zipFile = try {
                     packageDownloader.downloadPackage(
                         signedUrl = signedUrl,
@@ -213,6 +240,7 @@ class SkinInstallationRepository(
                     AnalyticsManager.trackSkinDownloadFailed(skin.id, t.message ?: "download_failed")
                     throw t
                 }
+                downloadMs = (System.nanoTime() - dlStartNs) / 1_000_000L
                 AnalyticsManager.trackSkinDownloadCompleted(skin.id, pkg.version)
                 downloadedZipFile = zipFile
 
@@ -222,7 +250,10 @@ class SkinInstallationRepository(
                     phase = InstallPhase.VERIFYING_CHECKSUM,
                     statusDetail = "Verifying package integrity…"
                 )
-                if (!ChecksumVerifier.verifySha256(zipFile, pkg.sha256Checksum)) {
+                val checksumStartNs = System.nanoTime()
+                val checksumValid = ChecksumVerifier.verifySha256(zipFile, pkg.sha256Checksum)
+                checksumMs = (System.nanoTime() - checksumStartNs) / 1_000_000L
+                if (!checksumValid) {
                     zipFile.delete()
                     downloadedZipFile = null
                     val checksumErr = "Package checksum verification failed."
@@ -236,9 +267,11 @@ class SkinInstallationRepository(
                     phase = InstallPhase.VALIDATING_ZIP,
                     statusDetail = "Inspecting archive contents & safety rules…"
                 )
+                val zipValStartNs = System.nanoTime()
                 val validation = ZipPackageValidator.validate(zipFile)
+                zipValidationMs = (System.nanoTime() - zipValStartNs) / 1_000_000L
 
-                // 7, 8, 9. Re-check selected game isn't running -> Backup originals -> Extract & copy -> Verify
+                // 7, 8, 9. Re-check selected game isn't running -> Backup originals -> Extract & copy -> Read-back verify
                 assertGameNotRunning(lockedBackend, targetGame)
                 val autoBackup = preferencesRepository.autoBackupFlow.first()
                 currentPhase = InstallPhase.BACKING_UP
@@ -258,26 +291,68 @@ class SkinInstallationRepository(
                         packageVersion = pkg.version,
                         autoBackup = autoBackup,
                         targetGame = targetGame,
-                        verifiedAssetsPath = verifiedAssetsPath
-                    ) { backingUp, currentFile, totalFiles, detail ->
-                        if (!backingUp) {
-                            gameFilesTouched = true
-                            currentPhase = InstallPhase.EXTRACTING
-                        } else {
-                            currentPhase = InstallPhase.BACKING_UP
+                        verifiedAssetsPath = verifiedAssetsPath,
+                        onPhaseChange = { backingUp, currentFile, totalFiles, detail ->
+                            if (!backingUp) {
+                                gameFilesTouched = true
+                                currentPhase = InstallPhase.EXTRACTING
+                            } else {
+                                currentPhase = InstallPhase.BACKING_UP
+                            }
+                            _installState.value = _installState.value.copy(
+                                phase = if (backingUp) InstallPhase.BACKING_UP else InstallPhase.EXTRACTING,
+                                currentFileIndex = currentFile,
+                                totalFiles = totalFiles,
+                                expectedTotalFiles = validation.entries.size,
+                                detectedFolders = validation.detectedFolders,
+                                skippedCount = validation.skippedCount,
+                                statusDetail = detail
+                            )
+                        },
+                        onVerifyProgress = { verified, total, detail ->
+                            currentPhase = InstallPhase.VERIFYING_FILES
+                            _installState.value = _installState.value.copy(
+                                phase = InstallPhase.VERIFYING_FILES,
+                                currentFileIndex = verified,
+                                totalFiles = total,
+                                expectedTotalFiles = total,
+                                verifiedCount = verified,
+                                statusDetail = detail
+                            )
                         }
-                        _installState.value = _installState.value.copy(
-                            phase = if (backingUp) InstallPhase.BACKING_UP else InstallPhase.EXTRACTING,
-                            currentFileIndex = currentFile,
-                            totalFiles = totalFiles,
-                            detectedFolders = validation.detectedFolders,
-                            skippedCount = validation.skippedCount,
-                            statusDetail = detail
-                        )
-                    }
+                    )
                 } catch (t: Throwable) {
                     AnalyticsManager.trackSkinInstallFailed(skin.id, t.message ?: "install_failed")
                     throw t
+                }
+
+                if (!report.isFullyVerified) {
+                    throw PartialInjectionException(
+                        message = "Injection verification incomplete: ${report.verifiedCount}/${report.expectedCount} verified, ${report.failedCount} failed.",
+                        expectedCount = report.expectedCount,
+                        copiedCount = report.copiedCount,
+                        verifiedCount = report.verifiedCount,
+                        failedFiles = report.failedFiles
+                    )
+                }
+
+                val totalMs = (System.nanoTime() - overallStartNs) / 1_000_000L
+                val timings = InstallPhaseTimings(
+                    storageVerifyMs = storageVerifyMs,
+                    downloadMs = downloadMs,
+                    checksumMs = checksumMs,
+                    zipValidationMs = zipValidationMs,
+                    extractionMs = report.extractionMs,
+                    backupMs = report.backupMs,
+                    copyMs = report.copyMs,
+                    verificationMs = report.verificationMs,
+                    totalMs = totalMs
+                )
+                runCatching {
+                    Log.i(
+                        "SkinInstallDiag",
+                        "VERIFIED ${targetGame.packageName} skin=${skin.id} files=${report.verifiedCount}/${report.expectedCount} ${timings.toCompactSummary()}"
+                    )
                 }
 
                 AnalyticsManager.trackSkinInstallCompleted(skin.id, targetGame.packageName)
@@ -297,15 +372,19 @@ class SkinInstallationRepository(
 
                 _installState.value = _installState.value.copy(
                     phase = InstallPhase.COMPLETED,
-                    currentFileIndex = report.copiedCount,
-                    totalFiles = report.copiedCount,
+                    currentFileIndex = report.verifiedCount,
+                    totalFiles = report.expectedCount,
+                    expectedTotalFiles = report.expectedCount,
                     copiedCount = report.copiedCount,
+                    verifiedCount = report.verifiedCount,
                     skippedCount = report.skippedCount,
                     failedCount = report.failedCount,
+                    failedFiles = emptyList(),
+                    phaseTimings = timings,
                     detectedFolders = report.detectedFolders,
                     failureDiagnostics = null,
                     errorMessage = null,
-                    statusDetail = "Injected into ${targetGame.shortLabel}: ${report.copiedCount} copied, ${report.skippedCount} skipped, ${report.failedCount} failed."
+                    statusDetail = "Verified ${report.verifiedCount}/${report.expectedCount} files in ${targetGame.shortLabel} (${totalMs}ms)."
                 )
             } catch (ce: CancellationException) {
                 recordHistory(
@@ -348,9 +427,34 @@ class SkinInstallationRepository(
                     result = "failed",
                     errorDetails = "${diagnostics.title}: $msg"
                 )
+                val partial = t as? PartialInjectionException
+                val failedTotalMs = (System.nanoTime() - overallStartNs) / 1_000_000L
+                val failureTimings = InstallPhaseTimings(
+                    storageVerifyMs = storageVerifyMs,
+                    downloadMs = downloadMs,
+                    checksumMs = checksumMs,
+                    zipValidationMs = zipValidationMs,
+                    totalMs = failedTotalMs
+                )
+                runCatching {
+                    Log.w(
+                        "SkinInstallDiag",
+                        "FAILED ${targetGame.packageName} phase=$currentPhase ${failureTimings.toCompactSummary()} err=$msg"
+                    )
+                }
                 _installState.value = _installState.value.copy(
                     phase = InstallPhase.FAILED,
-                    statusDetail = diagnostics.title,
+                    expectedTotalFiles = partial?.expectedCount ?: _installState.value.expectedTotalFiles,
+                    copiedCount = partial?.copiedCount ?: _installState.value.copiedCount,
+                    verifiedCount = partial?.verifiedCount ?: _installState.value.verifiedCount,
+                    failedCount = partial?.failedFiles?.size ?: maxOf(1, _installState.value.failedCount),
+                    failedFiles = partial?.failedFiles ?: _installState.value.failedFiles,
+                    phaseTimings = failureTimings,
+                    statusDetail = if (partial != null) {
+                        "Partial failure (${partial.verifiedCount}/${partial.expectedCount} verified)"
+                    } else {
+                        diagnostics.title
+                    },
                     errorMessage = msg,
                     failureDiagnostics = diagnostics
                 )

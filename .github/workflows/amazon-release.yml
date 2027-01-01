@@ -2,6 +2,15 @@ name: Amazon Appstore Release APK
 
 on:
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Android integer versionCode (positive integer, e.g. 2)'
+        required: true
+        type: string
+      version_name:
+        description: 'Android versionName (e.g. 1.3)'
+        required: true
+        type: string
 
 concurrency:
   group: amazon-release-${{ github.ref }}
@@ -30,6 +39,42 @@ jobs:
 
       - name: Ensure gradlew and verification script are executable
         run: chmod +x ./gradlew ./scripts/verify-amazon-release.sh
+
+      - name: Validate manual APK version inputs
+        env:
+          RAW_VERSION_CODE: ${{ inputs.version_code }}
+          RAW_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          VERSION_CODE="$(printf '%s' "${RAW_VERSION_CODE:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          VERSION_NAME="$(printf '%s' "${RAW_VERSION_NAME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+
+          if [[ -z "$VERSION_CODE" ]]; then
+            echo "::error::Missing required input 'version_code'. Enter a positive integer (e.g. 2)."
+            exit 1
+          fi
+          if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid version_code '${VERSION_CODE}'. It must be a positive integer with no decimals, signs, or leading zeros."
+            exit 1
+          fi
+          if [[ ${#VERSION_CODE} -gt 10 ]] || (( 10#$VERSION_CODE > 2147483647 )); then
+            echo "::error::Invalid version_code '${VERSION_CODE}'. Must be between 1 and 2147483647."
+            exit 1
+          fi
+
+          if [[ -z "$VERSION_NAME" ]]; then
+            echo "::error::Missing required input 'version_name'. Enter a version string (e.g. 1.3)."
+            exit 1
+          fi
+          if [[ ! "$VERSION_NAME" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+            echo "::error::Invalid version_name '${VERSION_NAME}'. Use letters, digits, dots, underscores, hyphens, or plus signs (e.g. 1.3)."
+            exit 1
+          fi
+
+          {
+            echo "APP_VERSION_CODE=${VERSION_CODE}"
+            echo "APP_VERSION_NAME=${VERSION_NAME}"
+          } >> "$GITHUB_ENV"
+          echo "Validated manual APK version: versionCode=${VERSION_CODE}, versionName=${VERSION_NAME}"
 
       - name: Validate required production signing secrets
         env:
@@ -110,7 +155,11 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          ./gradlew :app:testDebugUnitTest :app:lintVitalRelease :app:assembleRelease --stacktrace --no-daemon --no-configuration-cache
+          ./gradlew \
+            -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
+            -PAPP_VERSION_NAME="${APP_VERSION_NAME}" \
+            :app:testDebugUnitTest :app:lintVitalRelease :app:assembleRelease \
+            --stacktrace --no-daemon --no-configuration-cache
 
       - name: Copy signed release APK to standard artifact filename
         run: |
@@ -128,12 +177,20 @@ jobs:
             "dist/bgminject-amazon-release.apk" \
             --report "dist/amazon-verification-report.md" \
             --expected-package "com.bgm.inject" \
+            --expected-version-code "${APP_VERSION_CODE}" \
+            --expected-version-name "${APP_VERSION_NAME}" \
             --buildconfig "app/build/generated/source/buildConfig/release/com/example/BuildConfig.java" \
             --commit-sha "${GITHUB_SHA}"
 
       - name: Publish verification report to workflow summary
         if: always()
         run: |
+          {
+            echo "### Manual Release Version Inputs"
+            echo "- **versionCode:** \`${APP_VERSION_CODE:-unavailable}\`"
+            echo "- **versionName:** \`${APP_VERSION_NAME:-unavailable}\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
           if [[ -f "dist/amazon-verification-report.md" ]]; then
             cat "dist/amazon-verification-report.md" >> "$GITHUB_STEP_SUMMARY"
           fi
