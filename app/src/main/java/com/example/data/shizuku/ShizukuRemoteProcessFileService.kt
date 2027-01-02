@@ -122,7 +122,7 @@ class ShizukuRemoteProcessFileService(
         private const val MAX_VISITED_DISCOVERY_DIRS = 120
 
         private val RECOGNIZED_ASSET_SUBDIRS = setOf(
-            "art", "audio", "ui", "astclnpacl", "document", "version", "assetbundles", "comlibs"
+            "art", "audio", "ui", "astcinpack", "astclnpacl", "document", "version", "assetbundles", "comlibs"
         )
         private val IGNORED_DISCOVERY_DIRS = setOf(
             "cache", "code_cache", "il2cpp", "shared_prefs", "unityshadercache", "no_backup", "lib"
@@ -300,13 +300,21 @@ class ShizukuRemoteProcessFileService(
 
         val script = buildString {
             append("umask 022\n")
+            append("if [ -L \"\$2\" ]; then echo \"Blocked symlink parent directory: \$2\" >&2; exit 3; fi\n")
+            append("if [ ! -d \"\$2\" ]; then mkdir -p \"\$2\" || { echo \"Failed to create parent directory: \$2\" >&2; exit 5; }; fi\n")
+            append("if [ -L \"\$1\" ]; then echo \"Blocked symlink target file: \$1\" >&2; exit 3; fi\n")
             append("cat > \"\$1\"\n")
             append("rc=$?\n")
-            append("if [ \$rc -eq 0 ]; then sync \"\$1\" 2>/dev/null || sync 2>/dev/null || true; fi\n")
-            append("exit \$rc")
+            append("if [ \$rc -ne 0 ]; then echo \"Write failed (exit=\$rc) for: \$1\" >&2; exit \$rc; fi\n")
+            append("sync \"\$1\" 2>/dev/null || sync 2>/dev/null || true\n")
+            append("if [ -L \"\$1\" ] || [ ! -f \"\$1\" ]; then\n")
+            append("  echo \"Destination file missing immediately after write: \$1 (parent_exists=\$([ -d \"\$2\" ] && echo true || echo false))\" >&2\n")
+            append("  exit 6\n")
+            append("fi\n")
+            append("exit 0")
         }
         val proc = processRunner.startProcess(
-            arrayOf(shellBinaryPath, "-c", script, "sh", abs),
+            arrayOf(shellBinaryPath, "-c", script, "sh", abs, parentAbs),
             null,
             null
         )
@@ -318,39 +326,88 @@ class ShizukuRemoteProcessFileService(
         val pending = pendingTransfers.remove(transferId)
             ?: throw IllegalStateException("Unknown or already completed transfer: $transferId")
         val proc = pending.process
+        val errBuffer = StringBuilder()
+        val errThread = Thread({
+            runCatching {
+                proc.openStderrStream().bufferedReader().use { reader ->
+                    val chunk = CharArray(1024)
+                    while (true) {
+                        val read = reader.read(chunk)
+                        if (read <= 0) break
+                        synchronized(errBuffer) {
+                            if (errBuffer.length < 4096) {
+                                errBuffer.append(chunk, 0, minOf(read, 4096 - errBuffer.length))
+                            }
+                        }
+                    }
+                }
+            }
+        }, "shizuku-transfer-stderr").apply {
+            isDaemon = true
+            start()
+        }
+
         if (pending.isWrite) {
             proc.flushStagedWriteIfNeeded()
         }
-        val finished = runCatching {
+        val finished = try {
             proc.waitForTimeout(TRANSFER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        }.getOrElse {
-            proc.waitFor() == 0 || true
+        } catch (timeoutErr: Throwable) {
+            try {
+                proc.waitFor()
+                true
+            } catch (waitErr: Throwable) {
+                runCatching { proc.destroy() }
+                throw IllegalStateException(
+                    "Shizuku file transfer failed waiting for completion on ${pending.absPath}: ${waitErr.message ?: timeoutErr.message}",
+                    waitErr
+                )
+            }
         }
         if (!finished) {
             runCatching { proc.destroy() }
+            runCatching { errThread.join(500) }
             throw IllegalStateException("Shizuku file transfer timed out for ${pending.absPath}.")
         }
+        runCatching { errThread.join(1000) }
         val exitCode = runCatching { proc.exitValue() }.getOrElse { proc.waitFor() }
-        val errText = runCatching {
-            proc.openStderrStream().bufferedReader().use {
-                it.readText().trim()
-            }
-        }.getOrDefault("")
+        val errText = synchronized(errBuffer) { errBuffer.toString().trim() }
         if (exitCode != 0) {
             throw IllegalStateException(
                 errText.ifBlank { "Shizuku remote file transfer failed (exit=$exitCode)." }
             )
         }
-        return if (pending.isWrite) queryFileSizeAbs(pending.absPath).coerceAtLeast(0L) else 0L
+        if (!pending.isWrite) {
+            return 0L
+        }
+        var size = queryFileSizeAbs(pending.absPath)
+        if (size < 0L) {
+            val backoffs = longArrayOf(50L, 100L, 150L)
+            for (delayMs in backoffs) {
+                runCatching { Thread.sleep(delayMs) }
+                execShellSafe("sync ${shellQuote(pending.absPath)} 2>/dev/null || sync 2>/dev/null || true")
+                size = queryFileSizeAbs(pending.absPath)
+                if (size >= 0L) break
+            }
+        }
+        if (size < 0L) {
+            val parentAbs = pending.absPath.substringBeforeLast('/', "")
+            val parentExists = parentAbs.isNotEmpty() &&
+                execShellSafe("[ ! -L ${shellQuote(parentAbs)} ] && [ -d ${shellQuote(parentAbs)} ]").exitCode == 0
+            throw IllegalStateException(
+                "Destination file missing after copy on ${pending.absPath} (parentExists=$parentExists)."
+            )
+        }
+        return size
     }
 
     override fun deleteFile(relativePath: String): Boolean {
         val abs = resolveConfinedPath(relativePath, allowRoot = false)
         val q = shellQuote(abs)
         val res = execShellOrThrowRemote(
-            "if [ ! -e $q ] && [ ! -L $q ]; then exit 0; fi; " +
+            "( if [ ! -e $q ] && [ ! -L $q ]; then exit 0; fi; " +
                 "if [ -d $q ] && [ ! -L $q ]; then exit 2; fi; " +
-                "rm -f $q && [ ! -e $q ]"
+                "rm -f $q && [ ! -e $q ] )"
         )
         if (res.exitCode == 2) {
             throw IllegalStateException("Refusing to delete directory via deleteFile: $relativePath")
@@ -678,7 +735,7 @@ class ShizukuRemoteProcessFileService(
     private fun listDirectoryEntriesTyped(absDirPath: String): List<DirEntryMeta>? {
         val qDir = shellQuote(absDirPath)
         val script = buildString {
-            append("if [ -L ").append(qDir).append(" ] || [ ! -d ").append(qDir).append(" ]; then exit 2; fi\n")
+            append("( if [ -L ").append(qDir).append(" ] || [ ! -d ").append(qDir).append(" ]; then exit 2; fi\n")
             append("ls -1a ").append(qDir).append(" 2>/dev/null | while IFS= read -r __n; do\n")
             append("  [ \"\$__n\" = \".\" ] || [ \"\$__n\" = \"..\" ] && continue\n")
             append("  __p=").append(qDir).append("/\"\$__n\"\n")
@@ -686,7 +743,7 @@ class ShizukuRemoteProcessFileService(
             append("  if [ -d \"\$__p\" ]; then printf 'D\\t%s\\n' \"\$__n\"\n")
             append("  elif [ -f \"\$__p\" ]; then printf 'F\\t%s\\n' \"\$__n\"\n")
             append("  fi\n")
-            append("done\n")
+            append("done )\n")
         }
         // Check ls access explicitly first because pipe exit status is from while loop
         val accessCheck = execShellOrThrowRemote("ls -1a $qDir >/dev/null 2>&1")
@@ -733,20 +790,22 @@ class ShizukuRemoteProcessFileService(
         for (seg in segments) {
             cur = "$cur/$seg"
             val qCur = shellQuote(cur)
+            // Wrap in subshell so non-zero status codes never terminate the persistent shell session.
             val res = execShellOrThrowRemote(
-                "if [ -L $qCur ]; then exit 3; fi; " +
+                "( if [ -L $qCur ]; then exit 3; fi; " +
                     "if [ -e $qCur ]; then " +
                     "  if [ ! -d $qCur ]; then exit 4; fi; " +
                     "else " +
-                    "  mkdir $qCur || exit 5; " +
+                    "  mkdir -p $qCur 2>/dev/null || mkdir $qCur 2>/dev/null || true; " +
                     "  if [ -L $qCur ]; then exit 3; fi; " +
-                    "fi"
+                    "  if [ ! -d $qCur ]; then exit 5; fi; " +
+                    "fi; exit 0 )"
             )
             when (res.exitCode) {
                 0 -> Unit
                 3 -> throw SecurityException("Blocked symlink directory segment: $seg")
                 4 -> throw IOException("Expected directory but found file: $cur")
-                else -> throw IOException("Failed to create parent directory: $cur")
+                else -> throw IOException("Failed to create parent directory: $cur (exit=${res.exitCode})")
             }
         }
     }

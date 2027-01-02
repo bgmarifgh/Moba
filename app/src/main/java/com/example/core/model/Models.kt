@@ -216,110 +216,15 @@ data class AppUpdateBanner(
             (title.isNotBlank() || message.isNotBlank() || !imageUrl.isNullOrBlank())
 }
 
-enum class InjectionAdStep {
-    REQUIRES_AD,
-    WAITING_FOR_RETURN,
-    READY_TO_INJECT
-}
-
-data class InjectionAdGateState(
-    val skinId: String? = null,
-    val packageId: String? = null,
-    val step: InjectionAdStep = InjectionAdStep.REQUIRES_AD
-) {
-    fun buttonLabelFor(targetSkinId: String, targetPackageId: String?): String {
-        return if (skinId == targetSkinId &&
-            packageId == targetPackageId &&
-            step == InjectionAdStep.READY_TO_INJECT
-        ) {
-            "Inject"
-        } else {
-            "Watch Ads and Inject"
-        }
-    }
-
-    fun isWaitingForReturn(targetSkinId: String, targetPackageId: String?): Boolean =
-        skinId == targetSkinId &&
-            packageId == targetPackageId &&
-            step == InjectionAdStep.WAITING_FOR_RETURN
-
-    fun isReadyToInject(targetSkinId: String, targetPackageId: String?): Boolean =
-        skinId == targetSkinId &&
-            packageId == targetPackageId &&
-            step == InjectionAdStep.READY_TO_INJECT
-}
-
-sealed interface InjectionAdTapAction {
-    data class OpenSmartlink(val url: String) : InjectionAdTapAction
-    data object IgnoreDuplicateTap : InjectionAdTapAction
-    data object ProceedToInject : InjectionAdTapAction
-}
-
-object InjectionAdGate {
-    const val ADSTERRA_SMARTLINK_URL = "https://asiafilm.org/4/f26e646632bd1d0a4c8db5cd2023608a"
-
-    fun syncSelectedSkin(
-        current: InjectionAdGateState,
-        skinId: String,
-        packageId: String?
-    ): InjectionAdGateState {
-        return if (current.skinId == skinId && current.packageId == packageId) {
-            current
-        } else {
-            InjectionAdGateState(
-                skinId = skinId,
-                packageId = packageId,
-                step = InjectionAdStep.REQUIRES_AD
-            )
-        }
-    }
-
-    fun onPrimaryTap(
-        current: InjectionAdGateState,
-        skinId: String,
-        packageId: String?
-    ): Pair<InjectionAdGateState, InjectionAdTapAction> {
-        val synced = syncSelectedSkin(current, skinId, packageId)
-        return when (synced.step) {
-            InjectionAdStep.REQUIRES_AD -> {
-                synced.copy(step = InjectionAdStep.WAITING_FOR_RETURN) to
-                    InjectionAdTapAction.OpenSmartlink(ADSTERRA_SMARTLINK_URL)
-            }
-            InjectionAdStep.WAITING_FOR_RETURN -> {
-                synced to InjectionAdTapAction.IgnoreDuplicateTap
-            }
-            InjectionAdStep.READY_TO_INJECT -> {
-                InjectionAdGateState() to InjectionAdTapAction.ProceedToInject
-            }
-        }
-    }
-
-    fun onBrowserReturn(current: InjectionAdGateState): InjectionAdGateState {
-        return if (current.step == InjectionAdStep.WAITING_FOR_RETURN && current.skinId != null) {
-            current.copy(step = InjectionAdStep.READY_TO_INJECT)
-        } else {
-            current
-        }
-    }
-
-    fun onBrowserLaunchFailed(current: InjectionAdGateState): InjectionAdGateState {
-        return if (current.step == InjectionAdStep.WAITING_FOR_RETURN) {
-            current.copy(step = InjectionAdStep.REQUIRES_AD)
-        } else {
-            current
-        }
-    }
-
-    fun reset(): InjectionAdGateState = InjectionAdGateState()
-}
-
 data class AppBackendConfig(
     val isConfigured: Boolean,
     val targetGamePackage: String = TARGET_GAME_PACKAGE,
     val maintenanceEnabled: Boolean = false,
     val maintenanceMessage: String? = null,
     val banners: List<PromoBanner> = emptyList(),
-    val updateBanner: AppUpdateBanner? = null
+    val updateBanner: AppUpdateBanner? = null,
+    val adMobConfig: AdMobConfig? = null,
+    val rawAdMobConfigJson: String? = null
 ) {
     companion object {
         const val TARGET_GAME_PACKAGE = "com.mobiin.gp"
@@ -540,6 +445,26 @@ enum class InstallPhase {
     CANCELLED
 }
 
+data class FileFailureDetail(
+    val relativePath: String,
+    val reason: String
+)
+
+data class InstallPhaseTimings(
+    val storageVerifyMs: Long = 0L,
+    val downloadMs: Long = 0L,
+    val checksumMs: Long = 0L,
+    val zipValidationMs: Long = 0L,
+    val extractionMs: Long = 0L,
+    val backupMs: Long = 0L,
+    val copyMs: Long = 0L,
+    val verificationMs: Long = 0L,
+    val totalMs: Long = 0L
+) {
+    fun toCompactSummary(): String =
+        "Total ${totalMs}ms (verify ${storageVerifyMs}ms, dl ${downloadMs}ms, zip ${zipValidationMs + extractionMs}ms, backup ${backupMs}ms, copy ${copyMs}ms, check ${verificationMs}ms)"
+}
+
 data class InstallProgressState(
     val skinId: String = "",
     val skinName: String = "",
@@ -553,9 +478,13 @@ data class InstallProgressState(
     val totalBytes: Long = 0L,
     val currentFileIndex: Int = 0,
     val totalFiles: Int = 0,
+    val expectedTotalFiles: Int = 0,
     val copiedCount: Int = 0,
+    val verifiedCount: Int = 0,
     val skippedCount: Int = 0,
     val failedCount: Int = 0,
+    val failedFiles: List<FileFailureDetail> = emptyList(),
+    val phaseTimings: InstallPhaseTimings? = null,
     val statusDetail: String = "",
     val errorMessage: String? = null,
     val failureDiagnostics: InstallFailureDiagnostics? = null,

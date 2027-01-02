@@ -235,7 +235,7 @@ Inspected directly in the repository (`app/build.gradle.kts`, `AndroidManifest.x
 
 ### AndroidManifest.xml Review
 - **Permissions**: Declares only install-time normal permissions `INTERNET` and `ACCESS_NETWORK_STATE`. No dangerous runtime permissions (`CAMERA`, `READ_MEDIA_*`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE`) are requested.
-- **Package visibility (`<queries>`)**: Declares `com.mobiin.gp`, `com.mobile.legends`, and `moe.shizuku.privileged.api`. Opening external `https://` links (update banner / Smartlink) uses `Intent.ACTION_VIEW` wrapped in `runCatching`, with graceful snackbar handling if no browser is installed (Fire tablets include Amazon Silk).
+- **Package visibility (`<queries>`)**: Declares `com.mobiin.gp`, `com.mobile.legends`, and `moe.shizuku.privileged.api`. Opening external `https://` links (app update banner) uses `Intent.ACTION_VIEW` wrapped in `runCatching`, with graceful snackbar handling if no browser is installed (Fire tablets include Amazon Silk).
 - **Exported components**:
   - `MainActivity` is `android:exported="true"` with `MAIN` + `LAUNCHER` (no `LEANBACK_LAUNCHER`, so the app targets phone/tablet UI, not Fire TV).
   - `rikka.shizuku.ShizukuProvider` is `android:exported="true"`, protected by `android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"` as required by Shizuku.
@@ -255,14 +255,14 @@ Complete all of these items manually before submitting in the Amazon Developer C
 
 - [ ] **App title & description**: Clear, accurate, free of misleading claims or trademark impersonation.
 - [ ] **App icon & screenshots**: Verify icons (including launcher icon rendering on Fire tablets) and prepare tablet/phone screenshots matching Amazon's dimension requirements.
-- [ ] **Privacy policy URL**: Hosted, publicly accessible HTTPS privacy policy describing data collected (device ID, installation history, network calls, external browser Smartlink).
+- [ ] **Privacy policy URL**: Hosted, publicly accessible HTTPS privacy policy describing data collected (device ID, installation history, network calls, Google AdMob SDK advertising identifiers/telemetry).
 - [ ] **Data safety & privacy disclosures**: Complete Amazon's data collection/sharing questionnaire accurately.
 - [ ] **Content rating & age suitability**: Complete Amazon's content rating questionnaire.
 - [ ] **Support contact**: Working support email address and/or website URL monitored by you.
-- [ ] **Third-party SDK & content licensing**: Verify license compliance for every bundled dependency (Shizuku, OkHttp, Coil, Kotlin/AndroidX, fonts, artwork) and external ad network (Adsterra Smartlink terms).
+- [ ] **Third-party SDK & content licensing**: Verify license compliance for every bundled dependency (Shizuku, Google Mobile Ads SDK, OkHttp, Coil, Kotlin/AndroidX, fonts, artwork).
 - [ ] **Intellectual-property permissions for game-related assets**: Confirm written rights or policy compliance for Mobile Legends: Bang Bang names, hero portraits, skin artwork, and downloadable cosmetic asset packages.
 - [ ] **Real Fire OS device testing**: Complete Section 11 on every Fire OS version you intend to support.
-- [ ] **Amazon Appstore policy compliance**: Confirm whether modifying third-party app/game data directories (`Android/data/com.mobiin.gp`, `com.mobile.legends`), sideload-only Shizuku requirements, and external Smartlink/APK update banners are permitted under current Amazon Appstore developer policies.
+- [ ] **Amazon Appstore policy compliance**: Confirm whether modifying third-party app/game data directories (`Android/data/com.mobiin.gp`, `com.mobile.legends`), sideload-only Shizuku requirements, external APK update banners, and Google AdMob monetization (note Google Play Services availability on Fire OS) are permitted under current Amazon Appstore developer policies.
 
 ---
 
@@ -274,7 +274,7 @@ Test the signed `bgminject-amazon-release.apk` on real Fire hardware before clai
 - [ ] Launch app, verify splash/UI rendering, dark theme, navigation bar/rail on tablet widths, and circular hero portraits.
 - [ ] Confirm HTTPS requests succeed against `https://bgminject.ai.studio` (heroes, skins, packages, `/api/settings`, update banner image).
 - [ ] Test **Update Banner** display (enabled vs. disabled) and tapping the HTTPS action link opens Amazon Silk cleanly.
-- [ ] Test **Adsterra two-step flow**: first tap opens Amazon Silk; returning to app updates button to `"Inject"` without auto-starting installation; second tap starts validation/install flow.
+- [ ] Test **Google AdMob** (optional rewarded ad, banner visibility across all 7 placements, pending reward starting on first injection afterward, and safe fallback when Google Play Services is unavailable on Fire OS).
 - [ ] Verify **Package visibility**: confirm detection of `com.mobiin.gp` / `com.mobile.legends` and `moe.shizuku.privileged.api` (installed vs. not installed).
 - [ ] Test **Shizuku** connection, authorization, 8-step probe, backup, extract, and restore on Fire OS (document if Shizuku is unavailable or blocked on Fire OS).
 - [ ] Test **SAF Folder Access** picker on Fire OS DocumentsUI (verify whether `Android/data` selection is allowed or blocked by the OS).
@@ -288,6 +288,6 @@ Test the signed `bgminject-amazon-release.apk` on real Fire hardware before clai
 - **Production keystore not yet configured here**: You must generate your own production `.jks` keystore locally and add all four GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`, `KEY_ALIAS`).
 - **No Fire OS physical testing performed**: Real Fire OS 7 / Fire OS 8 hardware testing has not been run from this environment.
 - **External dependencies outside Amazon Appstore**: Core injection relies on Shizuku (not on Amazon Appstore) or OS-restricted SAF access inside `Android/data/`, plus target game APKs installed on the device.
-- **Store policy & IP review required**: Amazon Appstore review of game-asset modification tools, external APK update links, ad Smartlinks, and third-party game imagery/trademarks must be cleared directly with Amazon and the rights holders.
+- **Store policy & IP review required**: Amazon Appstore review of game-asset modification tools, external APK update links, Google AdMob ads, and third-party game imagery/trademarks must be cleared directly with Amazon and the rights holders.
 - **Outdated `README.md` body**: Sections of `README.md` still describe legacy Supabase/Local ADB flows; they were preserved here per task scope to avoid unrelated edits, except for adding a link to this guide.
 - **Legacy `android-release.yml` workflow**: Kept untouched on disk; prefer `.github/workflows/amazon-release.yml` for strict signed Amazon releases.

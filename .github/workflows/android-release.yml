@@ -1,13 +1,18 @@
 name: Android Release APK
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
+      version_code:
+        description: 'Android integer versionCode (positive integer, e.g. 2)'
+        required: true
+        type: string
+      version_name:
+        description: 'Android versionName (e.g. 1.3)'
+        required: true
+        type: string
       release_tag:
-        description: 'Optional release tag label (e.g. v1.0.0)'
+        description: 'Optional release tag label (e.g. v1.3)'
         required: false
         default: ''
       allow_unsigned:
@@ -39,6 +44,42 @@ jobs:
 
       - name: Ensure gradlew is executable
         run: chmod +x ./gradlew
+
+      - name: Validate manual APK version inputs
+        env:
+          RAW_VERSION_CODE: ${{ inputs.version_code }}
+          RAW_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          VERSION_CODE="$(printf '%s' "${RAW_VERSION_CODE:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          VERSION_NAME="$(printf '%s' "${RAW_VERSION_NAME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+
+          if [[ -z "$VERSION_CODE" ]]; then
+            echo "::error::Missing required input 'version_code'. Enter a positive integer (e.g. 2)."
+            exit 1
+          fi
+          if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid version_code '${VERSION_CODE}'. It must be a positive integer with no decimals, signs, or leading zeros."
+            exit 1
+          fi
+          if [[ ${#VERSION_CODE} -gt 10 ]] || (( 10#$VERSION_CODE > 2147483647 )); then
+            echo "::error::Invalid version_code '${VERSION_CODE}'. Must be between 1 and 2147483647."
+            exit 1
+          fi
+
+          if [[ -z "$VERSION_NAME" ]]; then
+            echo "::error::Missing required input 'version_name'. Enter a version string (e.g. 1.3)."
+            exit 1
+          fi
+          if [[ ! "$VERSION_NAME" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+            echo "::error::Invalid version_name '${VERSION_NAME}'. Use letters, digits, dots, underscores, hyphens, or plus signs (e.g. 1.3)."
+            exit 1
+          fi
+
+          {
+            echo "APP_VERSION_CODE=${VERSION_CODE}"
+            echo "APP_VERSION_NAME=${VERSION_NAME}"
+          } >> "$GITHUB_ENV"
+          echo "Validated manual APK version: versionCode=${VERSION_CODE}, versionName=${VERSION_NAME}"
 
       - name: Prepare .env and validate backend API URL secret
         id: backend_env
@@ -111,7 +152,12 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew --init-script "${{ runner.temp }}/ci-signing.init.gradle" :app:testDebugUnitTest :app:assembleRelease --stacktrace --no-daemon --no-configuration-cache
+          ./gradlew \
+            --init-script "${{ runner.temp }}/ci-signing.init.gradle" \
+            -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
+            -PAPP_VERSION_NAME="${APP_VERSION_NAME}" \
+            :app:testDebugUnitTest :app:assembleRelease \
+            --stacktrace --no-daemon --no-configuration-cache
 
       - name: Verify generated Release BuildConfig contains backend API URL
         run: |
@@ -144,6 +190,46 @@ jobs:
           cp "$SRC_APK" "dist/${OUT_NAME}"
           echo "apk_path=dist/${OUT_NAME}" >> "$GITHUB_OUTPUT"
           echo "artifact_name=${OUT_NAME%.apk}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify APK version metadata and publish build summary
+        run: |
+          APK_FILE="${{ steps.apk.outputs.apk_path }}"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          AAPT_BIN=""
+          if [[ -n "$SDK_ROOT" && -d "$SDK_ROOT/build-tools" ]]; then
+            LATEST_BT="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+            if [[ -n "$LATEST_BT" && -x "$LATEST_BT/aapt2" ]]; then
+              AAPT_BIN="$LATEST_BT/aapt2"
+            elif [[ -n "$LATEST_BT" && -x "$LATEST_BT/aapt" ]]; then
+              AAPT_BIN="$LATEST_BT/aapt"
+            fi
+          fi
+          if [[ -z "$AAPT_BIN" ]]; then
+            echo "::error::Neither aapt2 nor aapt found to verify final APK version."
+            exit 1
+          fi
+          BADGING="$("$AAPT_BIN" dump badging "$APK_FILE")"
+          ACTUAL_CODE="$(printf '%s\n' "$BADGING" | sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)"
+          ACTUAL_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" | head -n 1)"
+          ACTUAL_PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)"
+
+          if [[ "$ACTUAL_CODE" != "$APP_VERSION_CODE" || "$ACTUAL_NAME" != "$APP_VERSION_NAME" ]]; then
+            echo "::error::APK version mismatch! Expected versionCode=${APP_VERSION_CODE}, versionName=${APP_VERSION_NAME}, got versionCode=${ACTUAL_CODE}, versionName=${ACTUAL_NAME}."
+            exit 1
+          fi
+
+          {
+            echo "## bgminject Release APK Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Package ID | \`${ACTUAL_PKG}\` |"
+            echo "| Final APK versionCode | \`${ACTUAL_CODE}\` |"
+            echo "| Final APK versionName | \`${ACTUAL_NAME}\` |"
+            echo "| Artifact | \`$(basename "$APK_FILE")\` |"
+            echo "| Signed | \`${{ steps.signing.outputs.signed }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified final APK version: package=${ACTUAL_PKG}, versionCode=${ACTUAL_CODE}, versionName=${ACTUAL_NAME}"
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4

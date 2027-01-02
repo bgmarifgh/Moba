@@ -5,6 +5,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 
@@ -25,7 +26,8 @@ data class ZipValidationResult(
 data class ExtractedTempAsset(
     val relativePath: String,
     val tempFile: File,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val sha256: String = ""
 )
 
 data class TempExtractionResult(
@@ -214,6 +216,7 @@ object ZipPackageValidator {
                             }
 
                             var entryBytes = 0L
+                            val digest = MessageDigest.getInstance("SHA-256")
                             FileOutputStream(destFile, false).use { out ->
                                 while (true) {
                                     val read = zis.read(buffer)
@@ -228,16 +231,26 @@ object ZipPackageValidator {
                                     if (actualTotalBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
                                         throw ZipValidationException("Extracted package exceeds maximum uncompressed size limit.")
                                     }
+                                    digest.update(buffer, 0, read)
                                     out.write(buffer, 0, read)
                                 }
                                 out.flush()
+                                out.fd.sync()
                             }
 
+                            if (!destFile.exists() || !destFile.canRead() || destFile.length() != entryBytes) {
+                                throw IOException(
+                                    "Extracted asset verification failed for '${validated.normalizedRelativePath}' (expected $entryBytes bytes, found ${destFile.length()} bytes)."
+                                )
+                            }
+
+                            val sha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
                             extractedAssets.add(
                                 ExtractedTempAsset(
                                     relativePath = validated.normalizedRelativePath,
                                     tempFile = destFile,
-                                    sizeBytes = entryBytes
+                                    sizeBytes = entryBytes,
+                                    sha256 = sha256Hex
                                 )
                             )
                             onProgress(extractedAssets.size, total, validated.normalizedRelativePath)
@@ -246,6 +259,11 @@ object ZipPackageValidator {
                     zis.closeEntry()
                     zipEntry = zis.nextEntry
                 }
+            }
+            if (extractedAssets.size != validation.entries.size) {
+                throw ZipValidationException(
+                    "Archive extraction incomplete: extracted ${extractedAssets.size} of ${validation.entries.size} validated files."
+                )
             }
             return TempExtractionResult(
                 tempRootDir = canonicalTempRoot,
