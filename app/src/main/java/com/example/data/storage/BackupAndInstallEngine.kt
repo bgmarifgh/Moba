@@ -12,6 +12,7 @@ import com.example.data.shizuku.ShizukuDisconnectedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -30,6 +31,8 @@ data class InstallExecutionReport(
     val totalInstalledBytes: Long,
     val detectedFolders: Set<String>,
     val backedUpCount: Int = 0,
+    val newlyInstalledCount: Int = 0,
+    val retriedCount: Int = 0,
     val failedFiles: List<FileFailureDetail> = emptyList(),
     val extractionMs: Long = 0L,
     val backupMs: Long = 0L,
@@ -72,6 +75,8 @@ class BackupAndInstallEngine(
     companion object {
         private const val IO_BUFFER_SIZE = 32 * 1024
         private const val SAFETY_MARGIN_BYTES = 20L * 1024L * 1024L // 20 MB headroom
+        private const val MAX_SINGLE_FILE_ATTEMPTS = 3
+        private val RETRY_BACKOFFS_MS = longArrayOf(150L, 300L)
     }
 
     /**
@@ -140,6 +145,43 @@ class BackupAndInstallEngine(
         }
     }
 
+    private fun ensureParentDirForAsset(targetStorage: AssetTargetStorage, relativePath: String) {
+        val clean = relativePath.replace('\\', '/').trim('/')
+        val parentRel = clean.substringBeforeLast('/', "")
+        if (parentRel.isNotEmpty()) {
+            targetStorage.ensureDirectory(parentRel)
+        }
+    }
+
+    private fun copyTempAssetToTarget(
+        targetStorage: AssetTargetStorage,
+        asset: ExtractedTempAsset
+    ): Long {
+        if (!asset.tempFile.exists() || !asset.tempFile.canRead() || asset.tempFile.length() != asset.sizeBytes) {
+            throw IOException("Extracted temp file missing or corrupted before copy (${asset.relativePath}).")
+        }
+        ensureParentDirForAsset(targetStorage, asset.relativePath)
+        var fileBytes = 0L
+        FileInputStream(asset.tempFile).buffered(IO_BUFFER_SIZE).use { input ->
+            targetStorage.openOutputStream(asset.relativePath).use { out ->
+                val buf = ByteArray(IO_BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    fileBytes += read
+                }
+                out.flush()
+            }
+        }
+        if (fileBytes != asset.sizeBytes) {
+            throw IOException(
+                "Copy size mismatch (expected ${asset.sizeBytes} bytes, wrote $fileBytes bytes) for ${asset.relativePath}"
+            )
+        }
+        return fileBytes
+    }
+
     private fun verifyCopiedDestinationFile(
         targetStorage: AssetTargetStorage,
         relativePath: String,
@@ -147,7 +189,10 @@ class BackupAndInstallEngine(
         expectedSha256: String
     ): String? {
         if (!targetStorage.exists(relativePath)) {
-            return "Destination file missing after copy."
+            val parentOk = runCatching { targetStorage.parentDirExists(relativePath) }.getOrDefault(false)
+            val rootDesc = runCatching { targetStorage.describeRoot() }.getOrDefault("")
+            val fullDisplay = if (rootDesc.isNotBlank()) "${rootDesc.trimEnd('/')}/$relativePath" else relativePath
+            return "Destination file missing after copy (parent dir exists: $parentOk, target: $fullDisplay)."
         }
         val actualSize = targetStorage.fileSize(relativePath)
         if (actualSize < 0L) {
@@ -228,11 +273,14 @@ class BackupAndInstallEngine(
 
         val sessionTempDir = File(tempExtractRootDir, "session_${UUID.randomUUID().toString().take(8)}")
         val writtenAssets = LinkedHashMap<String, ExtractedTempAsset>()
+        val sessionOriginalExisted = HashMap<String, Boolean>()
         val installedMappings = mutableListOf<InstalledSkinFileEntity>()
         val failedFiles = mutableListOf<FileFailureDetail>()
         var copiedCount = 0
         var verifiedCount = 0
         var backedUpCount = 0
+        var newlyInstalledCount = 0
+        var retriedCount = 0
         var skippedCount = validation.skippedCount
         var failedCount = 0
         var totalWritten = 0L
@@ -285,6 +333,10 @@ class BackupAndInstallEngine(
                     if (existingBackup != null) {
                         if (isBackupRecordValid(existingBackup)) {
                             // Never overwrite an already-valid original backup
+                            sessionOriginalExisted[asset.relativePath] = !existingBackup.wasNewlyAdded
+                            if (existingBackup.wasNewlyAdded) {
+                                newlyInstalledCount++
+                            }
                             backedUpCount++
                             if (index % 10 == 0 || index == totalFiles - 1) {
                                 onPhaseChange(true, index + 1, totalFiles, "Verified existing backup ${index + 1}/$totalFiles")
@@ -294,6 +346,7 @@ class BackupAndInstallEngine(
                     }
 
                     val existsInGame = targetStorage.exists(asset.relativePath)
+                    sessionOriginalExisted[asset.relativePath] = existsInGame
                     if (existsInGame) {
                         val expectedOrigSize = targetStorage.fileSize(asset.relativePath)
                         if (expectedOrigSize < 0L) {
@@ -394,6 +447,7 @@ class BackupAndInstallEngine(
                             )
                         )
                         backedUpCount++
+                        newlyInstalledCount++
                     }
 
                     if (index % 10 == 0 || index == totalFiles - 1) {
@@ -401,49 +455,62 @@ class BackupAndInstallEngine(
                     }
                 }
                 backupMs = (System.nanoTime() - backupStart) / 1_000_000L
+            } else {
+                for (asset in extractedFiles) {
+                    currentCoroutineContext().ensureActive()
+                    val existsInGame = targetStorage.exists(asset.relativePath)
+                    sessionOriginalExisted[asset.relativePath] = existsInGame
+                    if (!existsInGame) newlyInstalledCount++
+                }
             }
 
-            // Phase 3: Copy every extracted file preserving relative paths into targetStorage
+            // Phase 3: Copy EVERY extracted file preserving relative paths into targetStorage
+            // (creating missing parent directories automatically; never skipping absent destination files).
             try {
                 val copyStart = System.nanoTime()
                 assertTargetRootMatchesGame(targetStorage, targetGame, verifiedAssetsPath)
                 for (asset in extractedFiles) {
                     currentCoroutineContext().ensureActive()
-                    if (!asset.tempFile.exists() || !asset.tempFile.canRead() || asset.tempFile.length() != asset.sizeBytes) {
-                        val reason = "Extracted temp file missing or corrupted before copy."
-                        failedFiles.add(FileFailureDetail(asset.relativePath, reason))
-                        failedCount++
-                        throw IOException("$reason (${asset.relativePath})")
-                    }
-
-                    var fileBytes = 0L
-                    try {
-                        FileInputStream(asset.tempFile).buffered(IO_BUFFER_SIZE).use { input ->
-                            targetStorage.openOutputStream(asset.relativePath).use { out ->
-                                val buf = ByteArray(IO_BUFFER_SIZE)
-                                while (true) {
-                                    val read = input.read(buf)
-                                    if (read <= 0) break
-                                    out.write(buf, 0, read)
-                                    fileBytes += read
-                                }
-                                out.flush()
+                    var fileBytes = -1L
+                    var lastCopyErr: Throwable? = null
+                    for (attempt in 1..MAX_SINGLE_FILE_ATTEMPTS) {
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            writtenAssets[asset.relativePath] = asset
+                            fileBytes = copyTempAssetToTarget(targetStorage, asset)
+                            lastCopyErr = null
+                            break
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (de: ShizukuDisconnectedException) {
+                            lastCopyErr = de
+                            throw de
+                        } catch (se: SecurityException) {
+                            lastCopyErr = se
+                            throw se
+                        } catch (copyErr: Throwable) {
+                            lastCopyErr = copyErr
+                            if (attempt < MAX_SINGLE_FILE_ATTEMPTS) {
+                                retriedCount++
+                                onPhaseChange(
+                                    false,
+                                    copiedCount,
+                                    totalFiles,
+                                    "Retrying ${asset.relativePath} (${attempt + 1}/$MAX_SINGLE_FILE_ATTEMPTS)…"
+                                )
+                                delay(RETRY_BACKOFFS_MS[(attempt - 1).coerceAtMost(RETRY_BACKOFFS_MS.lastIndex)])
                             }
                         }
-                    } catch (copyErr: Throwable) {
-                        failedFiles.add(FileFailureDetail(asset.relativePath, copyErr.message ?: "Write failed"))
-                        failedCount++
-                        throw copyErr
                     }
 
-                    if (fileBytes != asset.sizeBytes) {
-                        val reason = "Copy size mismatch (expected ${asset.sizeBytes}, wrote $fileBytes)"
+                    if (lastCopyErr != null || fileBytes != asset.sizeBytes) {
+                        val reason = lastCopyErr?.message
+                            ?: "Copy size mismatch (expected ${asset.sizeBytes}, wrote $fileBytes)"
                         failedFiles.add(FileFailureDetail(asset.relativePath, reason))
                         failedCount++
-                        throw IOException("$reason for ${asset.relativePath}")
+                        throw (lastCopyErr ?: IOException("$reason for ${asset.relativePath}"))
                     }
 
-                    writtenAssets[asset.relativePath] = asset
                     installedMappings.add(
                         InstalledSkinFileEntity(
                             skinId = skinId,
@@ -464,6 +531,7 @@ class BackupAndInstallEngine(
                 copyMs = (System.nanoTime() - copyStart) / 1_000_000L
 
                 // Phase 4: Read-back verification of EVERY copied file (existence, exact size, SHA-256)
+                // with safe single-file retry before declaring failure and rolling back.
                 val verifyStart = System.nanoTime()
                 assertTargetRootMatchesGame(targetStorage, targetGame, verifiedAssetsPath)
                 onVerifyProgress?.invoke(0, totalFiles, "Verifying $totalFiles injected files…")
@@ -472,19 +540,57 @@ class BackupAndInstallEngine(
                     val expectedSha = asset.sha256.ifBlank {
                         runCatching { ChecksumVerifier.computeSha256(asset.tempFile) }.getOrDefault("")
                     }
-                    val failureReason = try {
-                        verifyCopiedDestinationFile(
-                            targetStorage = targetStorage,
-                            relativePath = asset.relativePath,
-                            expectedBytes = asset.sizeBytes,
-                            expectedSha256 = expectedSha
-                        )
-                    } catch (e: ShizukuDisconnectedException) {
-                        failedFiles.add(FileFailureDetail(asset.relativePath, e.message ?: "Shizuku disconnected during verification"))
-                        failedCount++
-                        throw e
-                    } catch (t: Throwable) {
-                        t.message ?: "Verification threw unexpected error"
+                    var failureReason: String? = null
+                    for (attempt in 1..MAX_SINGLE_FILE_ATTEMPTS) {
+                        currentCoroutineContext().ensureActive()
+                        failureReason = try {
+                            verifyCopiedDestinationFile(
+                                targetStorage = targetStorage,
+                                relativePath = asset.relativePath,
+                                expectedBytes = asset.sizeBytes,
+                                expectedSha256 = expectedSha
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: ShizukuDisconnectedException) {
+                            failedFiles.add(FileFailureDetail(asset.relativePath, e.message ?: "Shizuku disconnected during verification"))
+                            failedCount++
+                            throw e
+                        } catch (se: SecurityException) {
+                            failedFiles.add(FileFailureDetail(asset.relativePath, se.message ?: "Security check blocked verification"))
+                            failedCount++
+                            throw se
+                        } catch (t: Throwable) {
+                            t.message ?: "Verification threw unexpected error"
+                        }
+
+                        if (failureReason == null) {
+                            break
+                        }
+                        if (attempt < MAX_SINGLE_FILE_ATTEMPTS) {
+                            retriedCount++
+                            onVerifyProgress?.invoke(
+                                index,
+                                totalFiles,
+                                "Retrying missing/failed file ${asset.relativePath} (${attempt + 1}/$MAX_SINGLE_FILE_ATTEMPTS)…"
+                            )
+                            delay(RETRY_BACKOFFS_MS[(attempt - 1).coerceAtMost(RETRY_BACKOFFS_MS.lastIndex)])
+                            try {
+                                copyTempAssetToTarget(targetStorage, asset)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: ShizukuDisconnectedException) {
+                                failedFiles.add(FileFailureDetail(asset.relativePath, e.message ?: "Shizuku disconnected during retry"))
+                                failedCount++
+                                throw e
+                            } catch (se: SecurityException) {
+                                failedFiles.add(FileFailureDetail(asset.relativePath, se.message ?: "Security check blocked retry"))
+                                failedCount++
+                                throw se
+                            } catch (retryErr: Throwable) {
+                                failureReason = retryErr.message ?: failureReason
+                            }
+                        }
                     }
 
                     if (failureReason != null) {
@@ -512,7 +618,12 @@ class BackupAndInstallEngine(
                     )
                 }
             } catch (t: Throwable) {
-                val rollback = rollbackFiles(writtenAssets.keys.toList(), targetGame.packageName, targetStorage)
+                val rollback = rollbackFiles(
+                    relativePaths = writtenAssets.keys.toList(),
+                    targetPackage = targetGame.packageName,
+                    targetStorage = targetStorage,
+                    sessionOriginalExisted = sessionOriginalExisted
+                )
                 if (t is CancellationException) throw t
                 val countsSummary = "(verified=$verifiedCount/${extractedFiles.size}, copied=$copiedCount, skipped=$skippedCount, failed=$failedCount)"
                 if (rollback.connectionLost) {
@@ -583,6 +694,8 @@ class BackupAndInstallEngine(
                 totalInstalledBytes = totalWritten,
                 detectedFolders = validation.detectedFolders,
                 backedUpCount = backedUpCount,
+                newlyInstalledCount = newlyInstalledCount,
+                retriedCount = retriedCount,
                 failedFiles = emptyList(),
                 extractionMs = extractionMs,
                 backupMs = backupMs,
@@ -601,7 +714,8 @@ class BackupAndInstallEngine(
     private suspend fun rollbackFiles(
         relativePaths: List<String>,
         targetPackage: String,
-        targetStorage: AssetTargetStorage
+        targetStorage: AssetTargetStorage,
+        sessionOriginalExisted: Map<String, Boolean> = emptyMap()
     ): RollbackReport {
         var restoredCount = 0
         val failedPaths = mutableListOf<String>()
@@ -614,12 +728,19 @@ class BackupAndInstallEngine(
             }
             try {
                 val backup = backupDao.getBackupByPath(relPath, targetPackage)
-                if (backup == null) {
+                if (backup != null) {
+                    restoreSingleFile(backup, targetStorage)
+                    restoredCount++
+                } else if (sessionOriginalExisted[relPath] == false) {
+                    // Newly installed file without a DB backup record (e.g. autoBackup disabled): remove it cleanly.
+                    if (!targetStorage.deleteFile(relPath) || targetStorage.exists(relPath)) {
+                        failedPaths.add(relPath)
+                    } else {
+                        restoredCount++
+                    }
+                } else {
                     failedPaths.add(relPath)
-                    continue
                 }
-                restoreSingleFile(backup, targetStorage)
-                restoredCount++
             } catch (_: ShizukuDisconnectedException) {
                 disconnected = true
                 failedPaths.add(relPath)

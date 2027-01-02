@@ -124,6 +124,13 @@ class ShizukuAssetTargetStorage(
         service.listEntries(relativeDir) ?: emptyList()
     }
 
+    override fun parentDirExists(relativePath: String): Boolean = withService { service ->
+        verifyRootBinding()
+        val clean = relativePath.replace('\\', '/').trim('/')
+        val parent = clean.substringBeforeLast('/', "")
+        if (parent.isEmpty()) true else service.exists(parent)
+    }
+
     override fun availableTargetBytes(): Long = withService { service ->
         service.availableTargetBytes()
     }
@@ -241,7 +248,12 @@ class ShizukuAssetTargetStorage(
 
             try {
                 val remoteWritten = service.awaitTransfer(transferId)
-                if (!writeFailed && (remoteWritten < 0L || remoteWritten != bytesWritten)) {
+                if (!writeFailed && remoteWritten < 0L) {
+                    throw IOException(
+                        "Destination file missing after Shizuku write for $relativePath (sent=$bytesWritten bytes)."
+                    )
+                }
+                if (!writeFailed && remoteWritten != bytesWritten) {
                     throw IOException(
                         "Shizuku remote write size verification failed for $relativePath (sent=$bytesWritten, remote=$remoteWritten)."
                     )
