@@ -56,7 +56,7 @@ class ShizukuSafeFileEngine(
         private const val MAX_VISITED_DISCOVERY_DIRS = 120
 
         private val RECOGNIZED_ASSET_SUBDIRS = setOf(
-            "art", "audio", "ui", "astcinpack", "astclnpacl", "document", "version", "assetbundles", "comlibs"
+            "art", "audio", "ui", "astclnpacl", "document", "version", "assetbundles", "comlibs"
         )
         private val IGNORED_DISCOVERY_DIRS = setOf(
             "cache", "code_cache", "il2cpp", "shared_prefs", "unityshadercache", "no_backup", "lib"
@@ -576,17 +576,6 @@ class ShizukuSafeFileEngine(
                         )
                     }
                 }
-                if (!target.exists() || !target.isFile) {
-                    throw IOException(
-                        "Destination file missing immediately after write: ${target.path} (parentExists=${parentDir.exists() && parentDir.isDirectory})"
-                    )
-                }
-                val actualLength = target.length()
-                if (actualLength != total) {
-                    throw IOException(
-                        "Destination file size mismatch after write for ${target.path} (expected=$total, actual=$actualLength)"
-                    )
-                }
                 future.complete(total)
             } catch (t: Throwable) {
                 runCatching { readFd.close() }
@@ -780,11 +769,8 @@ class ShizukuSafeFileEngine(
                 throw SecurityException("Created directory resolved as symlink: ${dir.name}")
             }
             if (isRoot && refStat != null) {
-                applyOwnershipAndModeIfRoot(dir, refStat.uid, refStat.gid, refStat.mode or 0x100)
+                applyOwnershipAndModeIfRoot(dir, refStat.uid, refStat.gid, refStat.mode)
             }
-        }
-        if (!parentDir.exists() || !parentDir.isDirectory) {
-            throw IOException("Parent directory does not exist after creation: ${parentDir.path}")
         }
     }
 

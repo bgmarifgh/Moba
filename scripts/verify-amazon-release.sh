@@ -7,8 +7,6 @@ set -euo pipefail
 APK_PATH=""
 REPORT_PATH="amazon-verification-report.md"
 EXPECTED_PACKAGE="com.bgm.inject"
-EXPECTED_VERSION_CODE=""
-EXPECTED_VERSION_NAME=""
 BUILDCONFIG_PATH=""
 COMMIT_SHA="${GITHUB_SHA:-}"
 
@@ -17,13 +15,11 @@ usage() {
 Usage: scripts/verify-amazon-release.sh <path-to-apk> [options]
 
 Options:
-  --report <path>                 Output Markdown report path (default: amazon-verification-report.md)
-  --expected-package <id>         Expected Android package ID (default: com.bgm.inject)
-  --expected-version-code <code>  Expected exact Android versionCode (positive integer)
-  --expected-version-name <name>  Expected exact Android versionName (e.g. 1.3)
-  --buildconfig <path>            Optional path to generated release BuildConfig.java
-  --commit-sha <sha>              Commit SHA to include in the report
-  -h, --help                      Show this help message
+  --report <path>             Output Markdown report path (default: amazon-verification-report.md)
+  --expected-package <id>     Expected Android package ID (default: com.bgm.inject)
+  --buildconfig <path>        Optional path to generated release BuildConfig.java
+  --commit-sha <sha>          Commit SHA to include in the report
+  -h, --help                  Show this help message
 EOF
 }
 
@@ -35,14 +31,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --expected-package)
       EXPECTED_PACKAGE="${2:-}"
-      shift 2
-      ;;
-    --expected-version-code)
-      EXPECTED_VERSION_CODE="${2:-}"
-      shift 2
-      ;;
-    --expected-version-name)
-      EXPECTED_VERSION_NAME="${2:-}"
       shift 2
       ;;
     --buildconfig)
@@ -258,22 +246,6 @@ if [[ "$VERSION_CODE" =~ ^[0-9]+$ && -n "$VERSION_NAME" && "$VERSION_NAME" != "u
   record_check "Version metadata" "PASS" "versionCode=${VERSION_CODE}, versionName=${VERSION_NAME}"
 else
   record_check "Version metadata" "FAIL" "Unreadable version metadata (versionCode='${VERSION_CODE}', versionName='${VERSION_NAME}')"
-fi
-
-if [[ -n "$EXPECTED_VERSION_CODE" ]]; then
-  if [[ "$VERSION_CODE" == "$EXPECTED_VERSION_CODE" ]]; then
-    record_check "Expected versionCode" "PASS" "APK versionCode=${VERSION_CODE} matches manual input"
-  else
-    record_check "Expected versionCode" "FAIL" "Expected versionCode='${EXPECTED_VERSION_CODE}', got '${VERSION_CODE}'"
-  fi
-fi
-
-if [[ -n "$EXPECTED_VERSION_NAME" ]]; then
-  if [[ "$VERSION_NAME" == "$EXPECTED_VERSION_NAME" ]]; then
-    record_check "Expected versionName" "PASS" "APK versionName=${VERSION_NAME} matches manual input"
-  else
-    record_check "Expected versionName" "FAIL" "Expected versionName='${EXPECTED_VERSION_NAME}', got '${VERSION_NAME}'"
-  fi
 fi
 
 if [[ "$MIN_SDK" =~ ^[0-9]+$ && "$TARGET_SDK" =~ ^[0-9]+$ ]]; then

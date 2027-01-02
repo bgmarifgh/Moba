@@ -40,14 +40,8 @@ import java.util.Date
 @Composable
 fun HistoryScreen(
     historyItems: List<InstallationHistoryEntity>,
-    bannerSlotTop: (@Composable () -> Unit)? = null,
-    bannerSlotMid: (@Composable () -> Unit)? = null,
-    bannerSlotBottom: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        com.example.core.analytics.AnalyticsManager.trackHistoryViewed()
-    }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),
@@ -68,12 +62,6 @@ fun HistoryScreen(
             }
         }
 
-        if (bannerSlotTop != null) {
-            item(key = "ad_banner_history_1") {
-                bannerSlotTop()
-            }
-        }
-
         if (historyItems.isEmpty()) {
             item {
                 EmptyStatePanel(
@@ -82,105 +70,81 @@ fun HistoryScreen(
                     message = "All skin injections, cancellations, failures, and restores will appear here with timestamps and package versions."
                 )
             }
-            if (bannerSlotMid != null) {
-                item(key = "ad_banner_history_2") {
-                    bannerSlotMid()
-                }
-            }
         } else {
-            val midIndex = (historyItems.size / 2).coerceAtLeast(1)
-            historyItems.forEachIndexed { index, item ->
-                if (index == midIndex && bannerSlotMid != null) {
-                    item(key = "ad_banner_history_2") {
-                        bannerSlotMid()
-                    }
+            items(historyItems, key = { it.localId }) { item ->
+                val formattedDate = remember(item.installedAtMillis) {
+                    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                        .format(Date(item.installedAtMillis))
                 }
-                item(key = item.localId) {
-                    val formattedDate = remember(item.installedAtMillis) {
-                        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-                            .format(Date(item.installedAtMillis))
-                    }
-                    val badgeColor = when (item.result.lowercase()) {
-                        "success" -> EmeraldSuccess
-                        "restored" -> TextSilver
-                        "cancelled" -> AmberWarning
-                        else -> ErrorRed
-                    }
+                val badgeColor = when (item.result.lowercase()) {
+                    "success" -> EmeraldSuccess
+                    "restored" -> TextSilver
+                    "cancelled" -> AmberWarning
+                    else -> ErrorRed
+                }
 
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.skinName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = TextPureWhite
-                                    )
-                                    val gameEdition = com.example.core.model.GameTarget.fromPackage(item.targetPackage)
-                                    Text(
-                                        text = "${item.heroName} • v${item.packageVersion} • ${gameEdition.shortLabel}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSilver
-                                    )
-                                }
-                                StatusBadge(
-                                    text = item.result.uppercase(),
-                                    containerColor = badgeColor,
-                                    contentColor = badgeColor
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = formattedDate,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = item.skinName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPureWhite
+                                )
+                                val gameEdition = com.example.core.model.GameTarget.fromPackage(item.targetPackage)
+                                Text(
+                                    text = "${item.heroName} • v${item.packageVersion} • ${gameEdition.shortLabel}",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = TextSilver
                                 )
-                                Text(
-                                    text = if (item.syncedToSupabase) "Recorded" else "Saved on device",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (item.syncedToSupabase) EmeraldSuccess else TextSilver
-                                )
                             }
+                            StatusBadge(
+                                text = item.result.uppercase(),
+                                containerColor = badgeColor,
+                                contentColor = badgeColor
+                            )
+                        }
 
-                            if (!item.errorDetails.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(ErrorRed.copy(alpha = 0.1f))
-                                        .border(1.dp, ErrorRed.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-                                        .padding(10.dp)
-                                ) {
-                                    Text(
-                                        text = item.errorDetails,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextPureWhite
-                                    )
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = formattedDate,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSilver
+                            )
+                            Text(
+                                text = if (item.syncedToSupabase) "Recorded" else "Saved on device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (item.syncedToSupabase) EmeraldSuccess else TextSilver
+                            )
+                        }
+
+                        if (!item.errorDetails.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ErrorRed.copy(alpha = 0.1f))
+                                    .border(1.dp, ErrorRed.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                    .padding(10.dp)
+                            ) {
+                                Text(
+                                    text = item.errorDetails,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPureWhite
+                                )
                             }
                         }
                     }
                 }
-            }
-            if (historyItems.size == 1 && bannerSlotMid != null) {
-                item(key = "ad_banner_history_2") {
-                    bannerSlotMid()
-                }
-            }
-        }
-
-        if (bannerSlotBottom != null) {
-            item(key = "ad_banner_history_3") {
-                bannerSlotBottom()
             }
         }
     }

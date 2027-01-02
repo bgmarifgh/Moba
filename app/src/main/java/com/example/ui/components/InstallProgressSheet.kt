@@ -259,11 +259,6 @@ fun InstallProgressSheet(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             StatusBadge(
-                                text = "Verified: ${state.verifiedCount}/${state.expectedTotalFiles.coerceAtLeast(state.copiedCount)}",
-                                containerColor = EmeraldSuccess,
-                                contentColor = EmeraldSuccess
-                            )
-                            StatusBadge(
                                 text = "Copied: ${state.copiedCount}",
                                 containerColor = EmeraldSuccess,
                                 contentColor = EmeraldSuccess
@@ -277,14 +272,6 @@ fun InstallProgressSheet(
                                 text = "Failed: ${state.failedCount}",
                                 containerColor = if (state.failedCount > 0) ErrorRed else EmeraldSuccess,
                                 contentColor = if (state.failedCount > 0) ErrorRed else EmeraldSuccess
-                            )
-                        }
-                        state.phaseTimings?.let { timings ->
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = timings.toCompactSummary(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSilver
                             )
                         }
                     }
@@ -308,39 +295,6 @@ fun InstallProgressSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextPureWhite
                             )
-                        }
-                    }
-
-                    if (state.phase == InstallPhase.FAILED && state.failedFiles.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(ErrorRed.copy(alpha = 0.08f))
-                                .border(1.dp, ErrorRed.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Failed files (${state.failedFiles.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ErrorRed
-                            )
-                            state.failedFiles.take(8).forEach { ff ->
-                                Text(
-                                    text = "• ${ff.relativePath}: ${ff.reason}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSilver
-                                )
-                            }
-                            if (state.failedFiles.size > 8) {
-                                Text(
-                                    text = "… and ${state.failedFiles.size - 8} more",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSilver
-                                )
-                            }
                         }
                     }
                 }
@@ -432,26 +386,13 @@ fun InstallProgressSheet(
                     }
                 }
 
-                state.phase == InstallPhase.COMPLETED &&
-                    state.failedCount == 0 &&
-                    state.expectedTotalFiles > 0 &&
-                    state.verifiedCount == state.expectedTotalFiles -> {
+                else -> {
                     CrimsonPrimaryButton(
                         text = "Done",
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("done_install_button")
-                    )
-                }
-
-                else -> {
-                    CrimsonPrimaryButton(
-                        text = "Close",
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("close_install_button")
                     )
                 }
             }

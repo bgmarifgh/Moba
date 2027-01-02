@@ -27,17 +27,6 @@ interface AssetTargetStorage {
     fun hasWriteAccess(): Boolean
     fun describeRoot(): String
     fun listEntries(relativeDir: String = ""): List<String> = emptyList()
-    fun ensureDirectory(relativeDir: String) {}
-    fun parentDirExists(relativePath: String): Boolean {
-        val clean = relativePath.replace('\\', '/').trim('/')
-        val parent = clean.substringBeforeLast('/', "")
-        if (parent.isEmpty()) return true
-        return runCatching {
-            val grandParent = parent.substringBeforeLast('/', "")
-            val dirName = parent.substringAfterLast('/')
-            listEntries(grandParent).any { it == "$dirName/" }
-        }.getOrDefault(false)
-    }
     fun availableTargetBytes(): Long = -1L
     fun runDiagnostics(): StorageDiagnosticReport =
         StorageProbeRunner.runEndToEndProbe(
@@ -85,40 +74,11 @@ class DirectoryAssetTargetStorage(private val rootDir: File) : AssetTargetStorag
         return if (file.exists() && file.isFile) FileInputStream(file) else null
     }
 
-    override fun ensureDirectory(relativeDir: String) {
-        val clean = relativeDir.replace('\\', '/').trim('/')
-        if (clean.isEmpty()) {
-            if (!canonicalRoot.exists() || !canonicalRoot.isDirectory) {
-                throw IOException("Target assets root directory does not exist: ${canonicalRoot.path}")
-            }
-            return
-        }
-        val dir = resolveSafe(clean)
-        if (dir.exists()) {
-            if (!dir.isDirectory) {
-                throw IOException("Expected directory but found file: ${dir.path}")
-            }
-            return
-        }
-        if (!dir.mkdirs() && !(dir.exists() && dir.isDirectory)) {
-            throw IOException("Failed to create directory: ${dir.path}")
-        }
-    }
-
-    override fun parentDirExists(relativePath: String): Boolean {
-        val file = resolveSafe(relativePath)
-        val parent = file.parentFile ?: return false
-        return parent.exists() && parent.isDirectory
-    }
-
     override fun openOutputStream(relativePath: String): OutputStream {
         val file = resolveSafe(relativePath)
         val parent = file.parentFile ?: throw IOException("Missing parent directory for $relativePath")
-        if (!parent.exists() && !parent.mkdirs() && !(parent.exists() && parent.isDirectory)) {
+        if (!parent.exists() && !parent.mkdirs()) {
             throw IOException("Failed to create directory: ${parent.path}")
-        }
-        if (!parent.isDirectory) {
-            throw IOException("Expected directory but found file: ${parent.path}")
         }
         return FileOutputStream(file, false)
     }
@@ -157,7 +117,7 @@ class DirectoryAssetTargetStorage(private val rootDir: File) : AssetTargetStorag
         val statFsBytes = runCatching {
             StatFs(canonicalRoot.path).availableBytes
         }.getOrNull()
-        if (statFsBytes != null && statFsBytes > 0L) return statFsBytes
+        if (statFsBytes != null && statFsBytes >= 0L) return statFsBytes
         return runCatching {
             if (canonicalRoot.exists()) canonicalRoot.usableSpace else -1L
         }.getOrDefault(-1L)
@@ -191,13 +151,6 @@ class SafAssetTargetStorage(
         val lower = treeRootId.lowercase()
 
         val resolvedId = if (targetGame == GameTarget.MOBA) {
-            if (lower.contains(GameTarget.MOBILE.packageName)) {
-                throw ClassifiedStorageException(
-                    StorageDiagnosticErrorCode.GAME_DIRECTORY_MISSING,
-                    "Granted folder belongs to ${GameTarget.MOBILE.displayName}, not ${targetGame.displayName}.",
-                    "Folder Access Target Verification"
-                )
-            }
             val extraSegments = when {
                 lower.endsWith("/dragon2017/assets") || lower.endsWith(":dragon2017/assets") -> emptyList()
                 lower.endsWith("/assets") -> emptyList()
@@ -229,7 +182,7 @@ class SafAssetTargetStorage(
         if (lowerTreeRoot.endsWith("/assets") || lowerTreeRoot.endsWith(":assets")) {
             return treeRootId
         }
-        val recognized = setOf("art", "audio", "ui", "astcinpack", "astclnpacl", "document", "version", "assetbundles", "comlibs")
+        val recognized = setOf("art", "audio", "ui", "astclnpacl", "document", "version", "assetbundles", "comlibs")
         val ignored = setOf("cache", "code_cache", "il2cpp", "shared_prefs", "unityshadercache", "no_backup", "lib")
 
         data class Candidate(val docId: String, val depth: Int, val score: Int)
@@ -309,57 +262,33 @@ class SafAssetTargetStorage(
         return DocumentsContract.getDocumentId(createdUri)
     }
 
-    private fun findFileChild(relativePath: String, allowCacheRetry: Boolean = true): DocChild? {
+    private fun findFileChild(relativePath: String): DocChild? {
         val segments = relativePath.split('/').filter { it.isNotEmpty() }
         if (segments.isEmpty()) return null
         var currentDirId = getOrResolveAssetsRootDocId()
         val pathBuilder = StringBuilder()
-        var usedCache = false
         for (i in 0 until segments.lastIndex) {
             val seg = segments[i]
             if (pathBuilder.isNotEmpty()) pathBuilder.append('/')
             pathBuilder.append(seg)
             val key = pathBuilder.toString()
-            val cached = directoryDocIdCache[key]
-            currentDirId = if (cached != null) {
-                usedCache = true
-                cached
-            } else {
-                val child = queryChild(currentDirId, seg) ?: return if (allowCacheRetry && usedCache) {
-                    invalidateDirCachePrefix(key)
-                    findFileChild(relativePath, allowCacheRetry = false)
-                } else {
-                    null
-                }
+            currentDirId = directoryDocIdCache[key] ?: run {
+                val child = queryChild(currentDirId, seg) ?: return null
                 if (child.mimeType != DocumentsContract.Document.MIME_TYPE_DIR) return null
                 directoryDocIdCache[key] = child.documentId
                 child.documentId
             }
         }
-        val found = queryChild(currentDirId, segments.last())
-        if (found == null && allowCacheRetry && usedCache) {
-            val parentKey = segments.dropLast(1).joinToString("/")
-            invalidateDirCachePrefix(parentKey)
-            return findFileChild(relativePath, allowCacheRetry = false)
-        }
-        return found
+        return queryChild(currentDirId, segments.last())
     }
 
-    private fun invalidateDirCachePrefix(prefix: String) {
-        if (prefix.isEmpty()) {
-            val root = directoryDocIdCache[""]
-            directoryDocIdCache.clear()
-            if (root != null) directoryDocIdCache[""] = root
-            return
-        }
-        val toRemove = directoryDocIdCache.keys.filter { it == prefix || it.startsWith("$prefix/") }
-        toRemove.forEach { directoryDocIdCache.remove(it) }
-    }
-
-    private fun ensureDirDocId(segments: List<String>): String {
+    private fun ensureParentDirDocId(relativePath: String): Pair<String, String> {
+        val segments = relativePath.split('/').filter { it.isNotEmpty() }
+        require(segments.isNotEmpty()) { "Relative path cannot be empty" }
         var currentDirId = getOrResolveAssetsRootDocId()
         val pathBuilder = StringBuilder()
-        for (seg in segments) {
+        for (i in 0 until segments.lastIndex) {
+            val seg = segments[i]
             if (pathBuilder.isNotEmpty()) pathBuilder.append('/')
             pathBuilder.append(seg)
             val key = pathBuilder.toString()
@@ -369,50 +298,7 @@ class SafAssetTargetStorage(
                 createdOrFound
             }
         }
-        return currentDirId
-    }
-
-    private fun ensureParentDirDocId(relativePath: String): Pair<String, String> {
-        val segments = relativePath.split('/').filter { it.isNotEmpty() }
-        require(segments.isNotEmpty()) { "Relative path cannot be empty" }
-        val parentDirId = ensureDirDocId(segments.dropLast(1))
-        return parentDirId to segments.last()
-    }
-
-    private fun queryDocumentDisplayName(docUri: Uri): String? {
-        return runCatching {
-            resolver.query(
-                docUri,
-                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    if (idx >= 0) cursor.getString(idx) else null
-                } else {
-                    null
-                }
-            }
-        }.getOrNull()
-    }
-
-    override fun ensureDirectory(relativeDir: String) {
-        val segments = relativeDir.replace('\\', '/').split('/').filter { it.isNotEmpty() }
-        if (segments.isEmpty()) {
-            getOrResolveAssetsRootDocId()
-            return
-        }
-        ensureDirDocId(segments)
-    }
-
-    override fun parentDirExists(relativePath: String): Boolean {
-        val segments = relativePath.replace('\\', '/').split('/').filter { it.isNotEmpty() }
-        if (segments.size <= 1) return true
-        val parentPath = segments.dropLast(1).joinToString("/")
-        val child = findFileChild(parentPath) ?: return false
-        return child.mimeType == DocumentsContract.Document.MIME_TYPE_DIR
+        return currentDirId to segments.last()
     }
 
     override fun exists(relativePath: String): Boolean {
@@ -422,12 +308,9 @@ class SafAssetTargetStorage(
 
     override fun fileSize(relativePath: String): Long {
         val child = findFileChild(relativePath) ?: return -1L
+        if (child.size >= 0L) return child.size
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
-        val fdLength = runCatching {
-            resolver.openAssetFileDescriptor(docUri, "r")?.use { it.length } ?: -1L
-        }.getOrDefault(-1L)
-        if (fdLength >= 0L) return fdLength
-        return if (child.size >= 0L) child.size else -1L
+        return resolver.openAssetFileDescriptor(docUri, "r")?.use { it.length } ?: -1L
     }
 
     override fun openInputStream(relativePath: String): InputStream? {
@@ -443,20 +326,12 @@ class SafAssetTargetStorage(
             DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.documentId)
         } else {
             val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDirId)
-            val created = DocumentsContract.createDocument(
+            DocumentsContract.createDocument(
                 resolver,
                 parentUri,
                 "application/octet-stream",
                 fileName
             ) ?: throw IOException("Failed to create SAF file: $relativePath")
-            val actualName = queryDocumentDisplayName(created)
-            if (actualName != null && actualName != fileName) {
-                runCatching { DocumentsContract.deleteDocument(resolver, created) }
-                throw IOException(
-                    "Folder Access provider renamed '$fileName' to '$actualName'. Use Shizuku for exact asset filenames."
-                )
-            }
-            created
         }
         return resolver.openOutputStream(targetDocUri, "wt")
             ?: resolver.openOutputStream(targetDocUri, "w")

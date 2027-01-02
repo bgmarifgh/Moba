@@ -207,86 +207,12 @@ data class AppUpdateBannerDto(
 )
 
 @Serializable
-data class AdMobPlacementsDto(
-    val home: Boolean = false,
-    val catalogue: Boolean = false,
-    @SerialName("hero_details") val heroDetails: Boolean = false,
-    @SerialName("skin_details") val skinDetails: Boolean = false,
-    @SerialName("my_skins") val mySkins: Boolean = false,
-    val history: Boolean = false,
-    val settings: Boolean = false
-)
-
-@Serializable
-data class AdMobBannerDto(
-    val enabled: Boolean = false,
-    @SerialName("app_id") val appId: String? = null,
-    @SerialName("ad_unit_id") val adUnitId: String? = null,
-    val placements: AdMobPlacementsDto? = null
-)
-
-@Serializable
-data class AdMobRewardedDto(
-    val enabled: Boolean = false,
-    @SerialName("app_id") val appId: String? = null,
-    @SerialName("ad_unit_id") val adUnitId: String? = null,
-    @SerialName("reward_duration_minutes") val rewardDurationMinutes: Int? = null
-)
-
-@Serializable
-data class AdMobInterstitialDto(
-    val enabled: Boolean = false,
-    @SerialName("app_id") val appId: String? = null,
-    @SerialName("ad_unit_id") val adUnitId: String? = null
-)
-
-@Serializable
-data class AdMobNativeDto(
-    val enabled: Boolean = false,
-    @SerialName("ad_unit_id") val adUnitId: String? = null
-)
-
-@Serializable
-data class UnityAdsConfigDto(
-    val enabled: Boolean = true,
-    val environment: String = "test",
-    @SerialName("game_id") val gameId: String? = null,
-    @SerialName("banner_ad_unit_id") val bannerAdUnitId: String? = null,
-    @SerialName("interstitial_ad_unit_id") val interstitialAdUnitId: String? = null,
-    @SerialName("rewarded_ad_unit_id") val rewardedAdUnitId: String? = null,
-    @SerialName("banner_enabled") val bannerEnabled: Boolean? = null,
-    @SerialName("interstitial_enabled") val interstitialEnabled: Boolean? = null,
-    @SerialName("rewarded_enabled") val rewardedEnabled: Boolean? = null,
-    @SerialName("test_mode") val testMode: Boolean? = null
-)
-
-@Serializable
-data class AdMobConfigDto(
-    @SerialName("schema_version") val schemaVersion: Int = 0,
-    val enabled: Boolean = false,
-    val environment: String = "",
-    @SerialName("active_provider") val activeProvider: String? = null,
-    @SerialName("ad_provider") val adProvider: String? = null,
-    val banner: AdMobBannerDto? = null,
-    val rewarded: AdMobRewardedDto? = null,
-    val interstitial: AdMobInterstitialDto? = null,
-    val native: AdMobNativeDto? = null,
-    @SerialName("unity_config") val unityConfig: UnityAdsConfigDto? = null,
-    @SerialName("config_version") val configVersion: Int? = null,
-    @SerialName("updated_at") val updatedAt: String? = null
-)
-
-@Serializable
 data class AppSettingsInnerDto(
     @SerialName("target_game_package") val targetGamePackage: String? = null,
     @SerialName("maintenance_mode") val maintenanceMode: MaintenanceDto? = null,
     @SerialName("promotional_banners") val promotionalBanners: List<PromoBannerDto> = emptyList(),
     @SerialName("update_banner") val updateBanner: AppUpdateBannerDto? = null,
-    @SerialName("app_update_banner") val appUpdateBanner: AppUpdateBannerDto? = null,
-    @SerialName("admob_config") val admobConfig: AdMobConfigDto? = null,
-    @SerialName("active_provider") val activeProvider: String? = null,
-    @SerialName("ad_provider") val adProvider: String? = null,
-    @SerialName("unity_config") val unityConfig: UnityAdsConfigDto? = null
+    @SerialName("app_update_banner") val appUpdateBanner: AppUpdateBannerDto? = null
 )
 
 @Serializable
@@ -297,11 +223,7 @@ data class AppSettingsResponseDto(
     @SerialName("maintenance_mode") val maintenanceMode: MaintenanceDto? = null,
     @SerialName("promotional_banners") val promotionalBanners: List<PromoBannerDto> = emptyList(),
     @SerialName("update_banner") val updateBanner: AppUpdateBannerDto? = null,
-    @SerialName("app_update_banner") val appUpdateBanner: AppUpdateBannerDto? = null,
-    @SerialName("admob_config") val admobConfig: AdMobConfigDto? = null,
-    @SerialName("active_provider") val activeProvider: String? = null,
-    @SerialName("ad_provider") val adProvider: String? = null,
-    @SerialName("unity_config") val unityConfig: UnityAdsConfigDto? = null
+    @SerialName("app_update_banner") val appUpdateBanner: AppUpdateBannerDto? = null
 ) {
     fun resolveTargetGamePackage(): String? =
         settings?.targetGamePackage ?: targetGamePackage
@@ -317,26 +239,6 @@ data class AppSettingsResponseDto(
             ?: settings?.appUpdateBanner
             ?: updateBanner
             ?: appUpdateBanner
-
-    fun resolveActiveProvider(): String? =
-        settings?.activeProvider
-            ?: settings?.adProvider
-            ?: activeProvider
-            ?: adProvider
-            ?: admobConfig?.activeProvider
-            ?: admobConfig?.adProvider
-
-    fun resolveUnityConfig(): UnityAdsConfigDto? =
-        settings?.unityConfig
-            ?: unityConfig
-            ?: admobConfig?.unityConfig
-
-    /**
-     * Reads top-level `admob_config` first, falling back to `settings.admob_config`.
-     * Intentionally ignores any private `admob_production_ids` field.
-     */
-    fun resolveAdMobConfig(): AdMobConfigDto? =
-        admobConfig ?: settings?.admobConfig
 }
 
 @Serializable

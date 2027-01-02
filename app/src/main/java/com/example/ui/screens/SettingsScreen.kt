@@ -48,13 +48,11 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.core.model.GameDestinationStatus
 import com.example.core.model.GameTarget
-import com.example.core.model.RewardedAdUiState
 import com.example.core.model.SafBackendStatus
 import com.example.core.model.ShizukuStatus
 import com.example.core.model.StorageAccessState
 import com.example.core.model.StorageMode
 import com.example.core.model.ThemePreference
-import com.example.ui.components.AdFreeStatusCard
 import com.example.ui.components.GameDestinationOptionCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.RoleFilterPill
@@ -101,15 +99,8 @@ fun SettingsScreen(
     onRestoreAllBackups: () -> Unit,
     onClearDownloadCache: () -> Unit,
     onThemeSelected: (ThemePreference) -> Unit,
-    rewardedAdUiState: RewardedAdUiState? = null,
-    bannerSlotTop: (@Composable () -> Unit)? = null,
-    bannerSlotMid: (@Composable () -> Unit)? = null,
-    bannerSlotBottom: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        com.example.core.analytics.AnalyticsManager.trackSettingsViewed()
-    }
     var confirmRestoreAll by remember { mutableStateOf(false) }
 
     if (confirmRestoreAll) {
@@ -157,12 +148,6 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSilver
                 )
-            }
-        }
-
-        if (bannerSlotTop != null) {
-            item(key = "ad_banner_settings_1") {
-                bannerSlotTop()
             }
         }
 
@@ -308,12 +293,6 @@ fun SettingsScreen(
                 onGrantFolderAccess = onGrantFolderAccess,
                 onTestAccess = onTestSafAccess
             )
-        }
-
-        if (bannerSlotMid != null) {
-            item(key = "ad_banner_settings_2") {
-                bannerSlotMid()
-            }
         }
 
         // Backup Management
@@ -526,17 +505,6 @@ fun SettingsScreen(
                         )
                     }
                 }
-            }
-        }
-        if (rewardedAdUiState != null) {
-            item(key = "ad_free_status_settings") {
-                AdFreeStatusCard(uiState = rewardedAdUiState)
-            }
-        }
-
-        if (bannerSlotBottom != null) {
-            item(key = "ad_banner_settings_3") {
-                bannerSlotBottom()
             }
         }
     }
